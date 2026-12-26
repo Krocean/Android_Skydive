@@ -86,6 +86,15 @@ class SkydiveWindows : AccessibilityService() {
     fun scrollable(x: Int, y: Int) = under(x, y).lastOrNull { it.isScrollable }
         ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }
 
+    /** An item of a list that sorts its touches by what made them, and throws away those of a service.
+     * Android's own file list and file picker do. Such a list offers services a long press that the view
+     * itself does not have, so the press can be asked for instead. */
+    fun item(x: Int, y: Int): AccessibilityNodeInfo? {
+        // The list may have moved since Android last told us where things are.
+        return askable(under(x, y))?.takeIf {
+            it.refresh() && it.isVisibleToUser && android.graphics.Rect().also(it::getBoundsInScreen).contains(x, y) }
+    }
+
     /** Joyride's own notification or tile. Only the user may press those. */
     fun own(x: Int, y: Int): Boolean {
         if (windows.firstOrNull { it.isFocused }?.root?.packageName != "com.android.systemui") return false
@@ -277,6 +286,20 @@ private fun AccessibilityNodeInfo.isUnclear(): Boolean {
         }
     }
     return false
+}
+
+private fun AccessibilityNodeInfo.offersLongPress() = AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK in actionList
+
+/** @param path the nodes under a finger, outermost first
+ * @return the one to ask for a press instead of touching it */
+internal fun askable(path: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+    val at = path.indexOfLast { it.isClickable || it.isLongClickable || it.offersLongPress() }
+    if (at < 0) return null
+    val node = path[at]
+    // A view that hears a long press by itself says so. These get a touch like everything else.
+    if (node.isLongClickable || node.isEditable || !node.offersLongPress()) return null
+    val around = path.subList(0, at)
+    return node.takeIf { around.any { it.collectionInfo != null } && around.none { it.className == "android.webkit.WebView" } }
 }
 
 internal fun navigationAllowed(type: Int, pkg: String, root: AccessibilityNodeInfo?): Boolean {

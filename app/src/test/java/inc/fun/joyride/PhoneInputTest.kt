@@ -55,6 +55,26 @@ class PhoneInputTest {
         assertNull(first("  "))
     }
 
+    @Test fun findsAnAppByAnotherNameWhenNoneFits() {
+        val phone = listOf(app("주소록", "Contacts"), app("전화", "Phone"), app("메시지", "Messages"), app("갤러리", "Gallery"), app("YouTube"),
+            app("Play 스토어", "Google Play Store"), app("삼성 인터넷", "Samsung Internet"), app("내 파일", "My Files"), app("파일 압축", "Zip Files"))
+        fun first(query: String) = AppNames.find(phone, query).firstOrNull()?.english
+        assertEquals("Contacts", first("연락처"))
+        assertEquals("Contacts", first("연락처 앱"))
+        assertEquals("Contacts", first("address book"))
+        assertEquals("Messages", first("문자"))
+        assertEquals("Gallery", first("사진"))
+        assertEquals("Gallery", first("Photos app"))
+        assertEquals("YouTube", first("유튜브"))
+        assertEquals("Google Play Store", first("앱 스토어"))
+        assertEquals("Samsung Internet", first("browser"))
+        assertEquals("My Files", first("파일 관리자"))
+        assertNull("no such app here", first("넷플릭스"))
+        // A name that fits goes first, whatever else it could mean.
+        assertEquals("Chrome", AppNames.find(phone + app("Chrome"), "크롬").first().english)
+        assertEquals("Google", AppNames.find(phone + app("Google"), "google").first().english)
+    }
+
     @Test fun onlyRealAddressesOpenAsOne() {
         assertEquals("https://example.com", AppNames.address("example.com"))
         assertEquals("https://example.com/a?b=1", AppNames.address("example.com/a?b=1"))

@@ -1,6 +1,7 @@
 package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityNodeInfo
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
@@ -481,7 +482,16 @@ class SkydiveForeground : android.app.Service() {
                 controls!!.finder.let { if (it.open && !it.contains(at!!)) it.close() }
                 mayMoveFocus = true
                 leaving = scene?.target?.editor
-                return input(at) { hand.tap(at!!.x, at.y, p.optString("mouse_button") == "right", p.optBoolean("twice")) }
+                val long = p.optString("mouse_button") == "right"
+                val item = if (hand.holding) null else withContext(eyes) { ax.item(at!!.x.toInt(), at.y.toInt()) }
+                if (seen.chain != chain) return Reply.STALE
+                var late = false
+                val reply = input(at) {
+                    val asked = item?.let { ask(it, at!!, long) }
+                    late = asked == false
+                    asked ?: hand.tap(at!!.x, at.y, long, p.optBoolean("twice"))
+                }
+                return if (late) Reply.FAILED else reply
             }
         }
         // Keys and wheel turns go to whatever the model's own input has led to.
@@ -563,6 +573,17 @@ class SkydiveForeground : android.app.Service() {
         // An input that changes nothing still gets a picture that shows so.
         peer?.refresh()
         return if (ok) Reply.DONE else if (gesture?.refused == true) Reply.FAILED else Reply.STALE
+    }
+
+    /** Press an item that does not listen to our touches.
+     * @return null when it did not take this either, and a touch can do no harm. */
+    private suspend fun ask(item: AccessibilityNodeInfo, at: PointF, long: Boolean): Boolean? {
+        controls?.point(at.x, at.y, true)
+        val since = now()
+        val done = withContext(eyes) { item.performAction(
+            if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK) }
+        // An app that answers late may still press it.
+        return if (done) true else if (now() - since > 500) false else null
     }
 
     private fun global(what: Int): Reply {

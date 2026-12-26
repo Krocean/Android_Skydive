@@ -5,12 +5,35 @@ import android.app.KeyguardManager
 import android.app.UiAutomation
 import org.junit.Assume.assumeFalse
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
-import org.junit.Assert.assertEquals
+import org.junit.Assert.*
 import org.junit.Test
 
 /** Run on an unlocked test device using stock Android System UI. */
 class NavigationWindowTest {
+    private fun node(press: Boolean = false, long: Boolean = false, offers: Boolean = false, list: Boolean = false, name: String = "android.view.View") =
+        AccessibilityNodeInfo().apply {
+            className = name
+            isClickable = press
+            isLongClickable = long
+            if (offers) addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
+            if (list) collectionInfo = AccessibilityNodeInfo.CollectionInfo(4, 1, false)
+        }
+
+    @Test fun onlyAListThatSortsItsTouchesIsAskedForAPress() {
+        val list = node(list = true)
+        val file = node(press = true, offers = true)
+        assertSame(file, askable(listOf(node(), list, file)))
+        assertSame("the name inside it", file, askable(listOf(node(), list, file, node())))
+        assertNull("a button of its own", askable(listOf(list, file, node(press = true))))
+        assertNull("an ordinary item with a long press", askable(listOf(list, node(press = true, long = true, offers = true))))
+        assertNull("an ordinary item", askable(listOf(list, node(press = true))))
+        assertNull("not in a list", askable(listOf(node(), file)))
+        assertNull("a web page", askable(listOf(node(name = "android.webkit.WebView"), list, file)))
+        assertNull(askable(emptyList()))
+    }
+
     @Test fun settingsShadeAndQuickSettingsAreTargets() {
         val driver = InstrumentationRegistry.getInstrumentation()
         assumeFalse(driver.targetContext.getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked)

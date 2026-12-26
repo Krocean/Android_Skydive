@@ -27,6 +27,51 @@ internal object AppNames {
     class App(val label: String, val english: String, val component: ComponentName?)
     private const val INITIALS = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
 
+    // One app has a different name on every phone, and people use yet another. Only asked when no name fits.
+    // A line that names one product comes before the line for its kind.
+    private val SAME = """
+        크롬, 구글 크롬, chrome, google chrome
+        구글 포토, 포토, google photos
+        구글 지도, 구글 맵, google maps
+        구글 캘린더, google calendar
+        지메일, gmail
+        구글 킵, 킵, keep, google keep, keep notes
+        유튜브, youtube
+        유튜브 뮤직, youtube music
+        카카오톡, 카톡, kakaotalk
+        인스타그램, 인스타, instagram
+        페이스북, facebook
+        넷플릭스, netflix
+        네이버, naver
+        텔레그램, telegram
+        디스코드, discord
+        쓰레드, 스레드, threads
+        틱톡, tiktok
+        파파고, papago
+        드라이브, 구글 드라이브, drive, google drive
+        번역, 구글 번역, translate, google translate, 파파고, papago
+        연락처, 주소록, contacts, address book, people
+        전화, 통화, 다이얼, phone, dialer
+        메시지, 문자, 문자 메시지, messages, sms, text messages
+        설정, 환경설정, 세팅, settings, system settings, preferences
+        갤러리, 사진, 사진첩, 앨범, gallery, photos, google photos
+        카메라, 사진기, camera
+        인터넷, 삼성 인터넷, 브라우저, 웹 브라우저, internet, samsung internet, browser, web browser, chrome
+        시계, 알람, 타이머, 스톱워치, 세계 시각, clock, alarm, alarms, timer, stopwatch
+        계산기, calculator
+        캘린더, 달력, 일정, calendar, google calendar
+        메모, 메모장, 노트, 삼성 노트, notes, memo, samsung notes, notepad, google keep, keep notes
+        내 파일, 파일, 파일 관리자, 파일 탐색기, 탐색기, my files, files, file manager, files by google, file explorer, finder
+        이메일, 메일, 삼성 이메일, email, mail, samsung email, gmail
+        지도, 맵, maps, google maps
+        플레이스토어, play 스토어, 구글 플레이, 앱 스토어, play store, google play, google play store, app store
+        음성 녹음, 녹음기, 녹음, voice recorder, recorder, voice memos
+        날씨, weather
+        삼성 헬스, 헬스, 건강, samsung health, health
+        삼성 월렛, 삼성페이, 월렛, 지갑, samsung wallet, samsung pay, wallet
+        리마인더, 미리 알림, 할 일, reminder, reminders, tasks, to do
+    """.trimIndent().lines().map { line -> line.split(',').map(::plain) }
+
     fun plain(value: String) = value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
     fun initials(value: String) = value.map { if (it in '가'..'힣') INITIALS[(it - '가') / 588] else it }.joinToString("")
 
@@ -50,6 +95,14 @@ internal object AppNames {
         if (query.isEmpty()) return emptyList()
         return apps.map { it to maxOf(rank(query, it.label), rank(query, it.english)) }.filter { it.second > 0 }
             .sortedWith(compareBy({ -it.second }, { it.first.label.length }, { it.first.label })).take(most).map { it.first }
+            .ifEmpty { byAnotherName(apps, query).take(most) }
+    }
+
+    private fun byAnotherName(apps: List<App>, query: String): List<App> {
+        val name = query.removeSuffix("앱").removeSuffix("app")
+        return SAME.asSequence().filter { query in it || name in it }
+            .map { names -> names.flatMap { apps.filter { app -> plain(app.label) == it || plain(app.english) == it } }.distinct() }
+            .firstOrNull { it.isNotEmpty() }.orEmpty()
     }
 
     /** An address typed where a Mac would open it. */
