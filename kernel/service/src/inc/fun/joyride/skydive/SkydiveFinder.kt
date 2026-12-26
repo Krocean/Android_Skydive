@@ -162,9 +162,8 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         }.apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(0xff101014.toInt())
-                cornerRadius = dp(14).toFloat()
-                setStroke(maxOf(1, dp(1)), 0x55ffffff)
+                setColor(0xf5101012.toInt())
+                cornerRadius = dp(18).toFloat()
             }
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }.also { panel = it }
@@ -239,7 +238,7 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         view.removeAllViews()
         view.addView(TextView(context).apply {
             text = if (query.isEmpty()) context.getString(R.string.finder_hint) else "$query▏"
-            textSize = 16f
+            textSize = 14f
             setTextColor(if (query.isEmpty()) 0xffa6a6b0.toInt() else Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
             minHeight = dp(36)
@@ -264,7 +263,7 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
                 LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) })
             addView(TextView(context).apply {
                 text = label
-                textSize = 15f
+                textSize = 13f
                 maxLines = 2
                 setTextColor(Color.WHITE)
             })

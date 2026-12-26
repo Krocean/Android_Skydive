@@ -7,33 +7,33 @@ import android.graphics.text.LineBreaker
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.LinearLayout
+import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.TextView
-import kotlin.math.roundToInt
 
-/** A transient message. Replacing the text starts a fresh reading interval. */
-internal class SkydiveAnnouncement(context: Context, private val durationMs: Long) : LinearLayout(context) {
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
+/** The model's words. Replacing the text starts a fresh reading interval. */
+internal class SkydiveAnnouncement(context: Context, private val durationMs: Long) : FrameLayout(context) {
+    private val density = resources.displayMetrics.density
     private val words = TextView(context).apply {
         maxLines = 9
         // Korean breaks between words, not in the middle of one.
         breakStrategy = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
         lineBreakWordStyle = LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
         ellipsize = TextUtils.TruncateAt.END
-        textSize = 15f
+        textSize = SkydiveBubble.TEXT_SIZE
         typeface = SkydiveBubble.typeface
         setTextColor(Color.WHITE)
         includeFontPadding = false
     }
-    private val bubble = SkydiveBubble(resources.displayMetrics.density, words.paint)
-    private val expiry = Runnable { dismiss() }
+    private val bubble = SkydiveBubble(density, words.paint)
+    private var leaving = false
+    private val expiry = Runnable { leave() }
 
     init {
         visibility = INVISIBLE
-        gravity = Gravity.CENTER_VERTICAL
         background = bubble
         words.setLineSpacing(bubble.lineGap.toFloat(), 1f)
-        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -45,15 +45,37 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         if (!isAttachedToWindow || value.isBlank() || value.length > 8192) return false
         words.text = value.trim()
         removeCallbacks(expiry)
-        if (visibility != VISIBLE) {
+        animate().cancel()
+        if (visibility != VISIBLE || leaving) {
+            leaving = false
             visibility = VISIBLE
             alpha = 0f
-            translationY = -dp(8).toFloat()
-            animate().alpha(1f).translationY(0f).setDuration(140).start()
+            translationY = 4 * density
         }
+        animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(DecelerateInterpolator()).withEndAction(null).start()
         // Long answers stay until they can be read, at about twelve Korean syllables a second.
         postDelayed(expiry, (value.trim().length * 80L + 2_000).coerceIn(durationMs, maxOf(durationMs, 24_000L)))
         return true
+    }
+
+    /** @return the size the words need, no wider than their longest line. */
+    fun fit(most: Int, tall: Int): Pair<Int, Int> {
+        val limit = MeasureSpec.makeMeasureSpec(tall, MeasureSpec.AT_MOST)
+        measure(MeasureSpec.makeMeasureSpec(most, MeasureSpec.AT_MOST), limit)
+        val lines = words.layout
+        if (lines != null && lines.lineCount > 1) {
+            val longest = (0 until lines.lineCount).maxOf { lines.getLineWidth(it) }
+            measure(MeasureSpec.makeMeasureSpec((longest + 1).toInt() + 1 + 2 * bubble.side, MeasureSpec.AT_MOST), limit)
+        }
+        return measuredWidth to measuredHeight
+    }
+
+    /** Read, or in the user's way. */
+    fun leave() {
+        if (visibility != VISIBLE || leaving) return
+        leaving = true
+        removeCallbacks(expiry)
+        animate().alpha(0f).setDuration(160).withEndAction { dismiss() }.start()
     }
 
     fun dismiss() {
@@ -61,7 +83,9 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         removeCallbacks(expiry)
         animate().cancel()
         visibility = INVISIBLE
+        leaving = false
         alpha = 1f
+        translationY = 0f
         words.text = null
     }
 

@@ -392,6 +392,7 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         if (!search) controls?.finder?.close() // The user may be choosing an app in it.
         controls?.withdraw() // A finger beside a question is a no.
+        controls?.hush()
         copied = false
         usedAt = now()
         renew(touched = true)
@@ -429,7 +430,7 @@ class SkydiveForeground : android.app.Service() {
         usedAt = now()
         when (method) {
             "skydive_look" -> { peer?.refresh(); return }
-            "skydive_blocked" -> { controls?.announce(getString(R.string.step_blocked)); return }
+            "skydive_blocked" -> { controls?.announce(getString(R.string.step_blocked), null, null); return }
             "skydive_confirm" -> {
                 if (p.optBoolean("cancel")) { controls?.withdraw(); return }
                 val asked = controls?.ask(p.optString("text").ifBlank { getString(R.string.ask_unnamed) }) { yes ->
@@ -447,7 +448,12 @@ class SkydiveForeground : android.app.Service() {
             return done(true)
         }
         val input = method != "skydive_label" && method != "skydive_ink" && method != "skydive_cursor"
-        if (input) { main.removeCallbacks(telling); main.removeCallbacks(begun); main.postDelayed(begun, POINT_MS) }
+        if (input) {
+            controls?.stepping(method == "skydive_scroll" || method == "press_key")
+            main.removeCallbacks(telling)
+            main.removeCallbacks(begun)
+            main.postDelayed(begun, POINT_MS)
+        }
         val job = scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
             val reply = try { perform(method, p) }
                 catch (_: CancellationException) { Reply.STALE }
@@ -472,7 +478,8 @@ class SkydiveForeground : android.app.Service() {
     private var aim: PointF? = null
     private val pointing = Runnable { aim?.let { controls?.point(it.x, it.y, false) } }
 
-    private val telling = Runnable { controls?.announce(said) }
+    private var floor: Int? = null
+    private val telling = Runnable { controls?.announce(said, shots.latest?.grid, floor) }
 
     private suspend fun perform(method: String, p: JSONObject): Reply {
         spot = null
@@ -488,7 +495,9 @@ class SkydiveForeground : android.app.Service() {
             said = words.trim()
             // Words that a step follows only describe it, and the user can see that for themselves.
             main.removeCallbacks(telling)
-            if (p.optBoolean("question")) telling.run() else main.postDelayed(telling, TELL_MS)
+            // A move just before them says what they are about. Let it come first.
+            main.postDelayed(telling, if (p.optBoolean("question")) 2 * POINT_MS else TELL_MS)
+            floor = withContext(eyes) { ax.keyboardTop() }
             main.removeCallbacks(settle)
             main.postDelayed(settle, SAID_MS) // An answer usually ends the work.
             return Reply.DONE
@@ -670,6 +679,7 @@ class SkydiveForeground : android.app.Service() {
     /** @return null when the place still looks as it did in the picture, otherwise the refusal. */
     private suspend fun standing(seen: Scene, shot: Shot?, at: PointF): Reply? {
         if (seen.chain != chain) return Reply.STALE
+        controls?.unveil(at)
         // Taken before the model's own last input showed. Its next picture may already be another page.
         val mine = shot == null || shot.at < inputEnd || now() - inputEnd < 1_500 && !shots.answered(shot)
         if (mine) {

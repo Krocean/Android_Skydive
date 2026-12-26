@@ -158,8 +158,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
 
     private fun pane() = GradientDrawable().apply {
         setColor(PANEL)
-        cornerRadius = dp(14).toFloat()
-        setStroke(maxOf(1, dp(1)), 0x55ffffff)
+        cornerRadius = dp(20).toFloat()
     }
     private fun wide() = minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(440))
 
@@ -180,7 +179,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
                 gravity = Gravity.CENTER_VERTICAL
                 isBaselineAligned = false
                 background = pane()
-                setPadding(dp(12), dp(6), dp(6), dp(6))
+                setPadding(dp(14), dp(6), dp(8), dp(6))
                 // Nobody should allow something without being able to read all of it.
                 addView(object : ScrollView(ax) {
                     override fun onMeasure(width: Int, height: Int) = super.onMeasure(width,
@@ -189,7 +188,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
                     isScrollbarFadingEnabled = false
                     addView(TextView(ax).apply {
                         this.text = text
-                        textSize = 15f
+                        textSize = 14f
                         // Korean breaks between words, not in the middle of one.
                         lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
                         setTextColor(Color.WHITE)
@@ -198,8 +197,8 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
                 }, if (short) LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
                     else LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, WRAP_CONTENT))
                 addView(LinearLayout(ax).apply {
-                    addView(key(R.string.ask_no, Color.WHITE, 0xff2a2a33.toInt()) { settle(false) })
-                    addView(key(R.string.ask_yes, PANEL, 0xff7ee2a8.toInt()) { settle(true) },
+                    addView(key(R.string.ask_no, Color.WHITE, 0x24ffffff) { settle(false) })
+                    addView(key(R.string.ask_yes, PANEL, Color.WHITE) { settle(true) },
                         LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
                 }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { gravity = Gravity.END })
             })
@@ -237,14 +236,15 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
 
     private fun key(text: Int, color: Int, back: Int, pressed: () -> Unit) = TextView(ax).apply {
         setText(text)
-        textSize = 15f
+        textSize = 14f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(color)
         gravity = Gravity.CENTER
         minWidth = dp(64)
         minHeight = dp(48)
-        setPadding(dp(12), 0, dp(12), 0)
-        background = GradientDrawable().apply { setColor(back); cornerRadius = dp(10).toFloat() }
+        setPadding(dp(14), 0, dp(14), 0)
+        // A finger needs 48 dp. The key itself looks smaller.
+        background = android.graphics.drawable.InsetDrawable(GradientDrawable().apply { setColor(back); cornerRadius = dp(18).toFloat() }, 0, dp(6), 0, dp(6))
         accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)

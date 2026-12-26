@@ -65,40 +65,24 @@ class OverlayTest {
         }
     }
 
-    @Test fun bubblePaddingGrowsWithLargeTextAndKeepsTheOriginalMinimum() {
+    @Test fun wordsAreSmallOnGlassAndTheirPaddingGrowsWithThem() {
         val text = Paint().apply { typeface = SkydiveBubble.typeface }
-        for ((size, side, height) in listOf(Triple(15, 12, 33), Triple(17, 12, 35), Triple(32, 23, 66))) {
+        for ((size, side) in listOf(11 to 10, 13 to 10, 26 to 20)) {
             text.textSize = size.toFloat()
             val bubble = SkydiveBubble(1f, text)
             assertEquals(side, bubble.side)
-            assertEquals(height, text.getFontMetricsInt(null) + bubble.top + bubble.bottom)
+            val height = text.getFontMetricsInt(null) + bubble.top + bubble.bottom
+            assertEquals(size * 18 / 13f + 1.2f * side, height.toFloat(), 1.5f)
             bubble.fit(1, height)
             assertEquals(height / 2f, bubble.cornerRadius, .01f)
             bubble.fit(2, height + 36)
             assertTrue(bubble.cornerRadius < (height + 36) / 2f)
+            // The app shows through, and white words can still be read over a white page.
+            val alpha = Color.alpha(bubble.paint.color) / 255f
+            assertTrue(alpha in .55f..  .8f)
+            val behind = Color.luminance(Color.rgb((255 - 239 * alpha).toInt(), (255 - 239 * alpha).toInt(), (255 - 239 * alpha).toInt()))
+            assertTrue(1.05f / (behind + .05f) > 4.5f)
         }
-    }
-
-    @Test fun bubbleDrawsItsOutlineAndShadowOutsideTheTextBox() {
-        val text = Paint().apply {
-            typeface = SkydiveBubble.typeface
-            textSize = 17f
-        }
-        val bubble = SkydiveBubble(1f, text)
-        val height = text.getFontMetricsInt(null) + bubble.top + bubble.bottom
-        assertEquals(35, height)
-        assertEquals(12, bubble.side)
-        assertEquals(0xf5111111.toInt(), bubble.paint.color)
-        bubble.fit(1, height)
-        bubble.setBounds(20, 20, 97, 20 + height)
-        val bitmap = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
-        bubble.draw(Canvas(bitmap))
-        // The outer edge is lighter than the fill, with a soft shadow offset below it.
-        assertTrue(Color.red(bitmap.getPixel(19, 37)) > Color.red(bitmap.getPixel(20, 37)))
-        val below = Color.alpha(bitmap.getPixel(58, 60))
-        assertTrue(below in 1..64)
-        assertTrue(below > Color.alpha(bitmap.getPixel(58, 14)))
-        bitmap.recycle()
     }
 
     @Test fun cursorPivotsOnTheTouchAndFlipsAtScreenEdges() {
@@ -173,7 +157,8 @@ class OverlayTest {
     @Test fun penAndCaptionShareDesktopColorsAndPreserveHex() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
-                val ink = SkydiveInk(activity)
+                var now = 1_000L
+                val ink = SkydiveInk(activity, { now })
                 ink.layout(0, 0, 540, 960)
                 val bitmap = Bitmap.createBitmap(540, 960, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
@@ -189,6 +174,7 @@ class OverlayTest {
                     bitmap.eraseColor(Color.TRANSPARENT)
 
                     assertTrue(ink.add(mark.put("text", "Hello"), bitmap.width, bitmap.height))
+                    now += 1_000 // Words fade in.
                     ink.draw(canvas)
                     bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
                     assertTrue("Caption color $name", expected in pixels)
@@ -225,45 +211,38 @@ class OverlayTest {
         }
     }
 
-    @Test fun inkCaptionsPersistAloneAndExpireOlderBubbleWhenSuperseded() {
+    @Test fun aLineGrowsLikeADrawnOneAndAllMarksLeaveTogether() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 var now = 1_000L
-                val ink = SkydiveInk(activity, supersededMs = 2_500L) { now }
+                val tips = mutableListOf<Float>()
+                val ink = SkydiveInk(activity, { now }) { x, _ -> tips += x }
                 ink.layout(0, 0, 540, 1200)
                 val bitmap = Bitmap.createBitmap(540, 1200, Bitmap.Config.ARGB_8888)
                 val canvas = Canvas(bitmap)
-                fun caption(text: String, y: Int) = JSONObject(
-                    """{"xy":[120,$y],"size":24,"color":"white","text":"$text"}"""
-                )
-                assertTrue(ink.add(caption("First", 250), 540, 1200))
-                // A sole caption stays visible until cleared or superseded.
-                now = 60_000L
+                fun at(time: Long, x: Int, y: Int): Boolean {
+                    now = time
+                    bitmap.eraseColor(Color.TRANSPARENT)
+                    ink.draw(canvas)
+                    return Color.alpha(bitmap.getPixel(x, y)) > 0
+                }
+                assertTrue(ink.add(JSONObject("""{"xy":[100,600,440,600],"size":8,"color":"red"}"""), 540, 1200))
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    assertTrue(at(1_060, 100, 600))
+                    assertFalse("The far end comes last", at(1_060, 436, 600))
+                }
+                assertTrue(at(1_700, 436, 600))
+                assertTrue(ink.add(JSONObject("""{"xy":[120,800],"size":24,"color":"white","text":"Here"}"""), 540, 1200))
+                assertTrue(at(2_000, 122, 804))
+                // Everything it hides is known, so a press beside it is not taken for a change of the app.
+                assertTrue(ink.boxes().any { it.contains(270f, 600f) } && ink.boxes().any { it.contains(122f, 804f) })
+                assertFalse(ink.boxes().any { it.contains(270f, 700f) })
+                ink.leave(soon = false)
+                assertTrue("Seen for a moment after the next step", at(2_900, 436, 600))
+                now = 3_300
                 ink.prune()
-                bitmap.eraseColor(Color.TRANSPARENT)
-                ink.draw(canvas)
-                assertTrue(Color.alpha(bitmap.getPixel(120, 250)) > 0)
-
-                // A second caption starts the first bubble's expiry timer while the second persists.
-                assertTrue(ink.add(caption("Second", 600), 540, 1200))
-                now = 62_500L
-                ink.prune()
-                bitmap.eraseColor(Color.TRANSPARENT)
-                ink.draw(canvas)
-                assertEquals(0, Color.alpha(bitmap.getPixel(120, 250)))
-                assertTrue(Color.alpha(bitmap.getPixel(120, 600)) > 0)
-
-                // The remaining second bubble stays visible until explicitly cleared.
-                now = 120_000L
-                ink.prune()
-                bitmap.eraseColor(Color.TRANSPARENT)
-                ink.draw(canvas)
-                assertTrue(Color.alpha(bitmap.getPixel(120, 600)) > 0)
-
-                ink.clear()
-                bitmap.eraseColor(Color.TRANSPARENT)
-                ink.draw(canvas)
-                assertEquals(0, Color.alpha(bitmap.getPixel(120, 600)))
+                assertFalse(at(3_300, 436, 600) || at(3_300, 122, 804))
+                assertTrue(ink.boxes().isEmpty())
                 bitmap.recycle()
             }
         }

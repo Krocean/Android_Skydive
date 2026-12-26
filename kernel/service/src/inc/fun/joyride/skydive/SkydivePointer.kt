@@ -185,6 +185,31 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         move(x, y, press, travelMs)
     }
 
+    /** The cursor holds the pen: it is where the line is, without a trip of its own. */
+    fun trace(x: Float, y: Float) {
+        if (!available || width == 0) return
+        stepAside()
+        cursor.animate().cancel()
+        destination = PointF(x, y)
+        turn(x, y)
+        cursor.translationX = x - cursor.pivotX
+        cursor.translationY = y - cursor.pivotY
+        cursor.alpha = 1f
+    }
+
+    /** The space the cursor takes when it points at a place. */
+    fun reach(at: PointF): InkMarks.Box {
+        fun span(at: Float, pivot: Float, flipped: Boolean) = if (flipped) at + pivot - side to at + pivot else at - pivot to at - pivot + side
+        val (l, r) = span(at.x, cursor.pivotX, at.x + side - cursor.pivotX > width)
+        val (t, b) = span(at.y, cursor.pivotY, at.y + side - cursor.pivotY > height)
+        return InkMarks.Box(l.toInt(), t.toInt(), r.toInt(), b.toInt())
+    }
+
+    private fun turn(x: Float, y: Float) {
+        cursor.scaleX = if (x + side - cursor.pivotX > width) -1f else 1f
+        cursor.scaleY = if (y + side - cursor.pivotY > height) -1f else 1f
+    }
+
     private fun move(x: Float, y: Float, press: Boolean, travelMs: Long) {
         val moved = destination?.equals(x, y) != true
         if (moved) destination = PointF(x, y)

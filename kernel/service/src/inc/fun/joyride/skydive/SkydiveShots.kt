@@ -5,10 +5,30 @@ import kotlin.math.abs
 /** A small grey copy of one captured picture. [cover] lists the boxes, in cells,
  * where Joyride's own cursor or messages hid the app: left, top, right, bottom. */
 internal class Grid(val width: Int, val height: Int, val cells: ByteArray, val cover: IntArray = IntArray(0)) {
-    fun covered(column: Int, row: Int): Boolean {
-        for (i in cover.indices step 4)
-            if (column >= cover[i] && row >= cover[i+1] && column < cover[i+2] && row < cover[i+3]) return true
-        return false
+    // Drawings cover many small boxes. Look each cell up instead of going through all of them.
+    private val hidden by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        java.util.BitSet(width * height).apply {
+            for (i in cover.indices step 4) {
+                val l = cover[i].coerceIn(0, width); val r = cover[i+2].coerceIn(l, width)
+                for (row in cover[i+1].coerceAtLeast(0) until cover[i+3].coerceAtMost(height)) set(row * width + l, row * width + r)
+            }
+        }
+    }
+    fun covered(column: Int, row: Int) = cover.isNotEmpty() && column in 0 until width && row in 0 until height && hidden.get(row * width + column)
+
+    /** How much there is to see in a box: 0 for a plain area, 1 for a page full of small print. What is hidden counts as half. */
+    fun busy(left: Int, top: Int, right: Int, bottom: Int): Float {
+        val l = left.coerceIn(0, width); val r = right.coerceIn(l, width)
+        val t = top.coerceIn(0, height); val b = bottom.coerceIn(t, height)
+        if (r == l || b == t) return .5f
+        var sum = 0f
+        fun shade(column: Int, row: Int) = cells[row.coerceAtMost(height - 1) * width + column.coerceAtMost(width - 1)].toInt() and 255
+        for (row in t until b) for (column in l until r)
+            sum += if (covered(column, row)) .5f else {
+                val here = shade(column, row)
+                minOf(1f, (abs(here - shade(column + 1, row)) + abs(here - shade(column, row + 1))) / 64f)
+            }
+        return sum / ((r - l) * (b - t))
     }
 
     /** The share of cells that changed in a box, or null when too little of it can be seen in both. */

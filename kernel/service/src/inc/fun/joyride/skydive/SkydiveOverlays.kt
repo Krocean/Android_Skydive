@@ -28,8 +28,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
     private val banner = SkydiveAnnouncement(ax, announcementMs)
-    private val ink = SkydiveInk(ax)
     private val pointer = SkydivePointer(ax)
+    private val ink = SkydiveInk(ax) { x, y -> pointer.trace(x, y) }
     private val sign = SkydiveSign(ax, topInset, keys, { touched(false) }) { covered() }
     val finder = SkydiveFinder(ax, { touched(true) }) { view ->
         if (view != null) wm.addView(view, layout(minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(280)), WRAP_CONTENT,
@@ -55,9 +55,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(ink, MATCH_PARENT, MATCH_PARENT)
         addView(pointer, MATCH_PARENT, MATCH_PARENT)
-        addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            .apply { setMargins(dp(16), topInset + dp(4), dp(16), dp(48)) })
-        addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (oldR > oldL && r - l != oldR - oldL) post { sign.place() } }
+        addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
+        addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); banner.dismiss(); ink.clear() }
+        }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.
     private class Drawn(val from: Long, val boxes: List<RectF>) {
@@ -77,7 +78,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private fun covered() {
         val now = android.os.SystemClock.uptimeMillis()
         val boxes = pointer.boxes() + listOf(banner).filter { it.visibility == View.VISIBLE && it.width > 0 }
-            .map { RectF(it.x, it.y, it.x + it.width, it.y + it.height) } + sign.boxes()
+            .map { RectF(it.x, it.y, it.x + it.width, it.y + it.height) } + sign.boxes() + ink.boxes()
         if (boxes == drawn.last().boxes) return
         val next = Drawn(now, boxes)
         if (layer.isAttachedToWindow)
@@ -129,7 +130,44 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun connected() = pointer.ready()
 
-    fun announce(value: String) = banner.show(value)
+    /** Where the model pointed last in this window. Its words belong there. */
+    private var about: PointF? = null
+
+    /** @param grid the last picture, to keep the words off what the app shows. @param floor where the keyboard begins. */
+    fun announce(value: String, grid: Grid?, floor: Int?): Boolean {
+        if (layer.width == 0 || !banner.show(value)) return false
+        val room = InkMarks.Box(dp(12), topInset + dp(8), layer.width - dp(12), minOf(floor ?: layer.height, layer.height - dp(24)) - dp(8))
+        // One wide shape and one that fits beside something.
+        val sizes = (if (value.length > 120) listOf(340, 264) else listOf(264, 156))
+            .map { banner.fit(minOf(room.right - room.left, dp(it)), (room.bottom - room.top).coerceAtLeast(1)) }
+        val sx = (grid?.width ?: 0) / layer.width.toFloat()
+        val sy = (grid?.height ?: 0) / layer.height.toFloat()
+        val place = Placing.find(sizes, room, about?.let { it.x to it.y }, about?.let(pointer::reach),
+            ink.boxes().map { InkMarks.Box(it.left.toInt(), it.top.toInt(), it.right.toInt(), it.bottom.toInt()) }, dp(8)) {
+            grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
+        }
+        banner.layoutParams = (banner.layoutParams as FrameLayout.LayoutParams).apply {
+            width = place.right - place.left
+            leftMargin = place.left
+            topMargin = place.top
+        }
+        return true
+    }
+
+    /** The user took over. Whatever Joyride shows goes at once. */
+    fun hush() { banner.leave(); ink.leave(true) }
+
+    /** Words beside the last place may lie on the next one. */
+    fun unveil(at: PointF) {
+        val near = dp(20)
+        if (RectF(banner.x - near, banner.y - near, banner.x + banner.width + near, banner.y + banner.height + near).contains(at.x, at.y)) banner.leave()
+    }
+
+    /** The model goes on. Its marks were about the screen as it was. */
+    fun stepping(moves: Boolean) {
+        ink.leave(moves)
+        if (moves) banner.leave()
+    }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
@@ -142,12 +180,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {
+        ink.letGo()
+        about = PointF(x, y)
         pointer.point(x, y, press, travelMs)
     }
 
     /** Marks belong to the window they were drawn on. A message stays for its reading time. */
     fun targetChanged(available: Boolean, moved: Boolean = true) {
-        if (moved) ink.clear()
+        if (moved) { ink.clear(); about = null }
         pointer.targetChanged(available)
     }
 
@@ -160,12 +200,11 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val notice = TextView(ax).apply {
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             background = GradientDrawable().apply {
-                setColor(0xff101014.toInt())
+                setColor(0xf5101012.toInt())
                 cornerRadius = dp(32).toFloat()
-                setStroke(maxOf(1, dp(1) - 1), 0x55ffffff)
             }
             text = message
-            textSize = 14f
+            textSize = 13f
             lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(Color.WHITE)
