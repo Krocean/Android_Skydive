@@ -96,7 +96,7 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
         gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
     }
     private val action = context.slab(context.getString(R.string.next), tap = next).apply { visibility = INVISIBLE }
-    private val still = context.still()
+    private var still: ImageView? = null
     private var art: SkyView? = null
     private var ready = false
     var unwrapped = opened
@@ -113,7 +113,7 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
             val bottom = y - gap
             art?.position(bottom - size * .5f, size.toFloat())
             val x = (width - size) / 2
-            still.layout(x, bottom - size, x + size, bottom)
+            still?.layout(x, bottom - size, x + size, bottom)
         }
     }
 
@@ -142,7 +142,7 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
     override fun failed() {
         art?.let(stage::removeView)
         art = null
-        stage.addView(still, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        stage.addView(context.still().also { still = it }, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         unwrapped = true
         reveal(UnwrapMotion.READ)
     }
