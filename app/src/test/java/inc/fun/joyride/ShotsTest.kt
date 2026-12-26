@@ -38,6 +38,24 @@ class ShotsTest {
         assertEquals(Spot.CHANGED, s.compare(s[0]!!, 45, 53, 3))
     }
 
+    @Test fun aBusyPhoneGetsMorePatience() {
+        val s = shots(0L to grid(list(0)))
+        assertEquals(1_100L, s.patience)
+        var page = 0
+        fun press(at: Long, answer: Long) { s.touched(at); s.captured(Shot(at + 5, 1, s.latest!!.grid), at + 20); s.captured(Shot(at + 10, 1, grid(list(++page % 2 * 6))), at + answer) }
+        press(1_000, 150)
+        assertEquals("a quick phone", 1_100L, s.patience)
+        press(2_100, 700)
+        assertEquals("three times its slowest answer", 2_100L, s.patience)
+        press(4_300, 1_900)
+        assertEquals("but not for ever", 2_500L, s.patience)
+        repeat(6) { press(10_100L + it * 1_100, 100) }
+        assertEquals("quick again", 1_100L, s.patience)
+        // Something that moves long after the press is not its answer.
+        press(30_200, 3_400)
+        assertEquals(1_100L, s.patience)
+    }
+
     @Test fun changesElsewhereDoNotSpoilAnUntouchedPlace() {
         val clock = list(0).also { for (x in 0 until wide) it[x] = 0 }
         val s = shots(0L to grid(list(0)), 1000L to grid(clock))

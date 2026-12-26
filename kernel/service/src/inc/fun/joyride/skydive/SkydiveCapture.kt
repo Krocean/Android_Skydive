@@ -33,7 +33,7 @@ internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private 
         if (early > 0) return next(early / 1_000_000 + 1)
         looked = now
         val shot = Shot(now / 1_000_000, id, runCatching { sample(frame) }.getOrNull())
-        if (shots.captured(shot)) still = 0
+        if (shots.captured(shot, android.os.SystemClock.uptimeMillis())) still = 0
         else if (now < due) return next((due - now) / 1_000_000 + 1)
         pending(now / 1_000_000, shot)
         // A repeated frame keeps its old display time, which WebRTC would drop.

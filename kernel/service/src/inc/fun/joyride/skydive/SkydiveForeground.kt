@@ -610,14 +610,14 @@ class SkydiveForeground : android.app.Service() {
 
     private fun noted(focus: Boolean) {
         inputAt = now()
-        shots.touched()
+        shots.touched(inputAt)
         inputEnd = inputAt
         if (focus) { mayMoveFocus = true; tapped = null }
     }
 
     private suspend fun input(at: PointF?, act: suspend () -> Boolean): Reply {
         inputAt = now()
-        shots.touched()
+        shots.touched(inputAt)
         inputEnd = inputAt
         if (at != null) tapped = at
         // Android may report the end of a touch late. Show what it did without waiting for that.
@@ -681,13 +681,18 @@ class SkydiveForeground : android.app.Service() {
         if (seen.chain != chain) return Reply.STALE
         controls?.unveil(at)
         // Taken before the model's own last input showed. Its next picture may already be another page.
-        val mine = shot == null || shot.at < inputEnd || now() - inputEnd < 1_500 && !shots.answered(shot)
+        val mine = shot == null || shot.at < inputEnd || now() - inputEnd < shots.patience + 400 && !shots.answered(shot)
         if (mine) {
             // The model's own last input may still be changing the screen. Once it has, and the screen
             // rests, go on. An app that shows nothing yet may only be slow, so give it longer.
+            var last = now()
+            var lost = 0L
             while (true) {
-                val since = now() - inputEnd
-                if (since >= 1_500 || since >= (if (shots.answered()) 280 else 1_100) && now() - shots.changedAt >= 90) break
+                // A phone too busy to come back here in time keeps the app waiting too. That time does not count.
+                lost = minOf(2_000L, lost + maxOf(0L, now() - last - 40))
+                last = now()
+                val since = last - inputEnd - lost
+                if (since >= shots.patience + 400 || since >= (if (shots.answered()) 280 else shots.patience) && now() - shots.changedAt >= 90) break
                 delay(20)
             }
         }

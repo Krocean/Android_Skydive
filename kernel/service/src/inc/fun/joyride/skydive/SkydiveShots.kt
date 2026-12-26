@@ -16,6 +16,9 @@ internal class Grid(val width: Int, val height: Int, val cells: ByteArray, val c
     }
     fun covered(column: Int, row: Int) = cover.isNotEmpty() && column in 0 until width && row in 0 until height && hidden.get(row * width + column)
 
+    /** The cells hidden here, for loops over a whole picture. Null when there are none. */
+    private fun veil() = if (cover.isEmpty()) null else hidden
+
     /** How much there is to see in a box: 0 for a plain area, 1 for a page full of small print. What is hidden counts as half. */
     fun busy(left: Int, top: Int, right: Int, bottom: Int): Float {
         val l = left.coerceIn(0, width); val r = right.coerceIn(l, width)
@@ -38,11 +41,12 @@ internal class Grid(val width: Int, val height: Int, val cells: ByteArray, val c
         val t = top.coerceIn(0, height); val b = bottom.coerceIn(t, height)
         var seen = 0
         var different = 0
+        val mine = veil(); val theirs = other.veil(); val old = other.cells
         for (row in t until b) for (column in l until r) {
-            if (covered(column, row) || other.covered(column, row)) continue
-            seen++
             val at = row * width + column
-            if (abs((cells[at].toInt() and 255) - (other.cells[at].toInt() and 255)) <= SHADE) continue
+            if (mine != null && mine.get(at) || theirs != null && theirs.get(at)) continue
+            seen++
+            if (abs((cells[at].toInt() and 255) - (old[at].toInt() and 255)) <= SHADE) continue
             different++
             if (spread != null) {
                 spread[0] = minOf(spread[0], column); spread[1] = minOf(spread[1], row)
@@ -57,10 +61,11 @@ internal class Grid(val width: Int, val height: Int, val cells: ByteArray, val c
     fun contrast(other: Grid, left: Int, top: Int, right: Int, bottom: Int): Int {
         if (width != other.width || height != other.height) return 255
         var most = 0
+        val mine = veil(); val theirs = other.veil(); val old = other.cells
         for (row in top.coerceAtLeast(0) until bottom.coerceAtMost(height)) for (column in left.coerceAtLeast(0) until right.coerceAtMost(width)) {
-            if (covered(column, row) || other.covered(column, row)) continue
             val at = row * width + column
-            most = maxOf(most, abs((cells[at].toInt() and 255) - (other.cells[at].toInt() and 255)))
+            if (mine != null && mine.get(at) || theirs != null && theirs.get(at)) continue
+            most = maxOf(most, abs((cells[at].toInt() and 255) - (old[at].toInt() and 255)))
         }
         return most
     }
@@ -90,9 +95,14 @@ internal class Shots(private val limit: Int = 300) {
     @Volatile var bar = 0f
 
     /** @return whether the app's own pixels differ from the picture before. */
-    fun captured(shot: Shot): Boolean {
+    fun captured(shot: Shot, now: Long = shot.at): Boolean {
         val before = latest
         latest = shot
+        val since = waiting
+        if (since > 0 && now > since) {
+            if (now - since > FORGOTTEN_MS) waiting = 0
+            else if (answered(shot)) { lag = maxOf(now - since, lag * 3 / 4); waiting = 0 }
+        }
         return moved(before?.grid, shot.grid).also { if (it) changedAt = shot.at }
     }
 
@@ -114,7 +124,15 @@ internal class Shots(private val limit: Int = 300) {
 
     // The screen as it was when the model last touched it.
     @Volatile private var start: Grid? = null
-    fun touched() { start = latest?.grid }
+    fun touched(now: Long = 0) { start = latest?.grid; waiting = now }
+
+    /** When an input went in that nothing has answered yet. */
+    @Volatile private var waiting = 0L
+    /** How long the slowest of the last answers took to arrive here. */
+    @Volatile private var lag = 0L
+    /** After this long, an app that shows nothing has nothing to show. A busy phone brings its pictures late,
+     * and a press on the old one could land on something new. */
+    val patience get() = (3 * lag).coerceIn(PATIENCE_MS, 2_500L)
 
     /** Whether a picture, or the screen now, shows something else than before the last input. A control
      * that only lights up has felt the finger. The app has not answered yet. */
@@ -171,5 +189,7 @@ internal class Shots(private val limit: Int = 300) {
         const val FEW = 4
         const val FLASH_MS = 300L
         const val FAINT = 80
+        const val PATIENCE_MS = 1_100L
+        const val FORGOTTEN_MS = 3_000L
     }
 }
