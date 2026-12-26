@@ -22,6 +22,16 @@ class ShotsTest {
         assertEquals(Spot.SAME, s.compare(s[0]!!, 10, 50, 3))
     }
 
+    @Test fun aPageThatOnlyStretchedAtItsEndIsStill() {
+        val before = grid(list(0))
+        val clock = list(0).also { for (x in 0 until wide) it[x] = 0 }
+        val s = shots(0L to before, 500L to grid(list(5))).apply { bar = .02f }
+        assertFalse("stretched", s.still(before))
+        Shot(1000, 1, grid(clock)).let { s.captured(it) }
+        assertTrue("back again, and the clock does not count", s.still(before))
+        assertFalse("nothing to compare with", s.still(null))
+    }
+
     @Test fun aRowThatScrolledAwayUnderItsEmptyPartIsNoticed() {
         val s = shots(0L to grid(list(0)), 1000L to grid(list(6)))
         // The middle of the row is blank in both pictures. Its label is not.

@@ -89,6 +89,9 @@ internal class Shots(private val limit: Int = 300) {
     private fun moved(before: Grid?, now: Grid?) = before == null || now == null ||
         (now.changed(before, 0, top(now), now.width, now.height) ?: 1f) * now.width * (now.height - top(now)) > 3f
 
+    /** Whether the app looks now as it did in an earlier picture. */
+    fun still(before: Grid?) = !moved(before, latest?.grid)
+
     // The screen as it was when the model last touched it.
     @Volatile private var start: Grid? = null
     fun touched() { start = latest?.grid }

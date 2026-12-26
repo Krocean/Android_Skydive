@@ -47,6 +47,21 @@ test('a refused step stops what was built on it, with the reason', async () => {
   assert.equal(unable.calls.filter(c => c.method === 'press_key').length, 0);
 });
 
+test('nothing is pressed after a command this phone does not know', async () => {
+  // A command that asks for leave must not be passed over on the way to what it was about.
+  for (const type of ['computer.confirm', 'computer.something_new']) {
+    const {send, calls, failures} = await phone();
+    assert.deepEqual(await send(33, move(5, 5), {type, text:'Send it?'}, click, press('Return')),
+      ['succeeded', 'failed:invalid_command', 'skipped:stale_context', 'skipped:stale_context']);
+    assert.deepEqual(calls.filter(c => ['click', 'press_key'].includes(c.method)), []);
+    assert.equal(failures.length, 0);
+  }
+  // A drawing that cannot be shown changes nothing for the press after it.
+  const {send, calls} = await phone();
+  assert.deepEqual(await send(33, move(5, 5), {type:'computer.ink', tool:'brush'}, click), ['succeeded', 'failed:invalid_command', 'succeeded']);
+  assert.equal(calls.filter(c => c.method === 'click').length, 1);
+});
+
 test('a double click is one command and one gesture', async () => {
   const {send, calls, failures} = await phone();
   assert.deepEqual(await send(33, move(5, 5), {type:'computer.double_click', button:'left'}), ['succeeded', 'succeeded']);

@@ -131,5 +131,6 @@ export function phonePause({type, ms, timestamp}, monotonic) {
   return Math.max(0, Math.round(left));
 }
 
-/** Drawing and inspection leave the screen alone, so refusing one says nothing about the input after it. */
-export const harmless = type => !/^computer\.(move|click|double_click|drag|release|hold|press|hotkey|text|scroll|sleep|wait|stop|hangup)$/.test(type);
+/** Drawing and inspection leave the screen alone, so refusing one says nothing about the input after it.
+ * Anything else does, above all a command this phone has never heard of: it may have been asking for leave. */
+export const harmless = type => ['computer.ink', 'computer.annotations.clear', 'computer.label', 'computer.inspect'].includes(type);

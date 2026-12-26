@@ -40,6 +40,7 @@ class SkydiveForeground : android.app.Service() {
         /** A touch lasts about 45 ms. The picture after it shows what it did. */
         private const val SHOW_MS = 70L
         private const val WATCH_MS = 250L
+        private const val LATE_MS = 600L
         // The service does not say that the model is thinking. After a step it usually is.
         private const val WORKING_MS = 6_000L
         private const val POINT_MS = 24L
@@ -685,17 +686,41 @@ class SkydiveForeground : android.app.Service() {
     }
     private suspend fun page(down: Boolean) = wheel(if (down) .8f else -.8f)
 
+    /** Until the app has stopped moving. The slower its pictures come, the longer one must look. */
+    private suspend fun settle(since: Long, end: Long) {
+        var last = shots.changedAt
+        var gap = 150L
+        while (now() < end && now() - last < (gap * 2).coerceAtMost(600)) {
+            delay(20)
+            val at = shots.changedAt
+            if (at != last && last > since) gap = maxOf(gap, at - last)
+            last = at
+        }
+    }
+
     private suspend fun edge(down: Boolean): Reply {
         back() ?: return Reply.STALE
         val end = now() + 5_000
         val area = scrollable(screen.exactCenterX(), screen.exactCenterY())
         return input(null) {
+            var flings = 1
+            var quiet = 0
             do {
+                val before = shots.latest?.grid
                 val began = now()
-                if (!gesture!!.fling(down, area)) return@input false
-                delay(150)
-                while (now() - shots.changedAt < 100 && now() < end) delay(20)
-            } while (shots.changedAt > began + 90 && now() < end)
+                repeat(flings) {
+                    if (it > 0) delay(120)
+                    if (!gesture!!.fling(down, area)) return@input false
+                }
+                // A busy phone shows the first movement late.
+                while (shots.changedAt <= began + 90 && now() < began + LATE_MS) delay(20)
+                settle(began, end)
+                // At its end a page only stretches, and comes back to the same picture. One that
+                // did not even stretch is asked again.
+                if (shots.still(before) && (shots.changedAt > began + 90 || ++quiet == 2)) break
+                // A movement that ran its full length has a long way to go. Several strokes add up.
+                flings = if (shots.changedAt > began + 900) 3 else 1
+            } while (now() < end)
             true
         }
     }
