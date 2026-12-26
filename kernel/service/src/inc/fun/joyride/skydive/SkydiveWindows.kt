@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.view.accessibility.*
 import android.view.inputmethod.EditorInfo
 import inc.`fun`.joyride.MainActivity
+import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
 
 class SkydiveWindows : AccessibilityService() {
@@ -20,6 +21,7 @@ class SkydiveWindows : AccessibilityService() {
         private const val BURST_MS = 40L
         private const val LEAVING_MS = 1_000L
         private const val TYPING_MS = 250L
+        private const val TORN_MS = 3_000L
     }
     override fun onServiceConnected() {
         instance = this
@@ -64,8 +66,134 @@ class SkydiveWindows : AccessibilityService() {
         else if (due == 0L || at < due) { main.removeCallbacks(again); due = at; main.postAtTime(again, at) }
     }
 
-    private fun root(x: Int, y: Int) = windows.firstOrNull { it.isFocused }?.root?.takeIf {
-        android.graphics.Rect().also(it::getBoundsInScreen).contains(x, y) }
+    private fun root(x: Int, y: Int): AccessibilityNodeInfo? {
+        val all = windows
+        val box = android.graphics.Rect()
+        all.firstOrNull { it.isFocused }?.root?.takeIf { box.also(it::getBoundsInScreen).contains(x, y) }?.let { return it }
+        // On a split screen the other half has no focus until it is touched.
+        if (all.none { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }) return null
+        return all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && box.also(it::getBoundsInScreen).contains(x, y) }?.root
+    }
+
+    /** Whether a finger here lands in a text field. */
+    fun editable(x: Int, y: Int) = under(x, y).lastOrNull()?.isEditable == true
+
+    /** One half of a split screen, and the window in front there. */
+    data class Pane(val id: Int, val app: String, val box: android.graphics.Rect)
+
+    /** The halves themselves. Null when the screen is whole. */
+    private fun boxes(all: List<AccessibilityWindowInfo>): List<android.graphics.Rect>? {
+        val line = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER } ?: return null
+        // Windows slide and grow while an app goes from page to page. The bar between the halves stays where it is.
+        val bar = android.graphics.Rect().also(line::getBoundsInScreen)
+        val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        val gap = (5 * resources.displayMetrics.density).toInt()
+        return (if (bar.width() > bar.height())
+            listOf(android.graphics.Rect(screen).apply { bottom = bar.centerY() - gap }, android.graphics.Rect(screen).apply { top = bar.centerY() + gap })
+        else listOf(android.graphics.Rect(screen).apply { right = bar.centerX() - gap }, android.graphics.Rect(screen).apply { left = bar.centerX() + gap }))
+            .takeIf { it.none { half -> half.isEmpty } }
+    }
+    private val AccessibilityWindowInfo.isApp get() = type == AccessibilityWindowInfo.TYPE_APPLICATION && displayId == 0 && !isInPictureInPictureMode
+    /** The keyboard pushes both halves up, one of them half way out of the screen. What is left of it counts. */
+    private fun AccessibilityWindowInfo.inside(half: android.graphics.Rect) = android.graphics.Rect().also(::getBoundsInScreen).let {
+        it.intersect(getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds) && half.contains(it.centerX(), it.centerY()) }
+
+    /** The app in front, or both on a split screen, with "" for a half that has none yet. Empty while they come and go. */
+    fun apps(): List<String> {
+        val all = windows
+        val halves = boxes(all) ?: return listOfNotNull(app())
+        return halves.map { half -> all.firstOrNull { it.isApp && it.inside(half) }?.root?.packageName?.toString().orEmpty() }
+    }
+    fun app() = windows.firstOrNull { it.isApp && it.isFocused }?.root?.packageName?.toString()
+
+    /** The bar between two halves lets services move it. Give the half with this app the whole screen. */
+    fun widen(app: String, turn: Int): Boolean {
+        val half = apps().takeIf { it.size == 2 }?.indexOf(app)?.takeIf { it >= 0 } ?: return false
+        val root = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }?.root ?: return false
+        val handle = root.first(12) { node -> node.actionList.any { it.label != null } } ?: return false
+        val offers = handle.actionList.filter { it.label != null }
+        val names = runCatching { packageManager.getResourcesForApplication(root.packageName.toString()) }.getOrNull()
+        val name = if (half == 0) "action_move_tl_full" else "action_move_rb_full"
+        val own = offers.firstOrNull { runCatching { names?.getResourceEntryName(it.id) }.getOrNull() == name }
+        // The first one always was for the first half. What else there is, and in which order, depends on the phone.
+        val offer = own ?: (if (half == 0) offers else offers.drop(1).reversed()).getOrNull(turn) ?: return false
+        return handle.performAction(offer.id)
+    }
+
+    /** Where a finger takes the bar, and where it lets go of it, to give the half with this app the whole screen. */
+    fun pull(app: String): Pair<android.graphics.PointF, android.graphics.PointF>? {
+        val all = windows
+        val half = apps().takeIf { it.size == 2 }?.indexOf(app)?.takeIf { it >= 0 } ?: return null
+        val bar = android.graphics.Rect().also { box -> (all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER } ?: return null).getBoundsInScreen(box) }
+        val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        val from = android.graphics.PointF(bar.exactCenterX(), bar.exactCenterY())
+        val share = if (half == 0) .96f else .04f
+        return from to if (bar.width() > bar.height()) android.graphics.PointF(from.x, screen.top + screen.height() * share)
+            else android.graphics.PointF(screen.left + screen.width() * share, from.y)
+    }
+
+    /** Give a window the focus without touching it. Android does so before it asks the window for anything, and
+     * what this asks for is done already. */
+    fun turn(id: Int): Boolean {
+        val root = windows.firstOrNull { it.id == id }?.root ?: return false
+        root.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+        return true
+    }
+
+    /** The view with the focus in one window. */
+    fun focus(window: Int) = windows.firstOrNull { it.id == window }?.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+
+    /** Whether a finger here still lands in this half. The other one may have brought up the keyboard, or a window over
+     * both. Only the system answers, never a busy app. @param typing whether the keyboard was there before */
+    fun reaches(half: android.graphics.Rect, x: Int, y: Int, typing: Boolean): Boolean {
+        val area = android.graphics.Region()
+        val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) &&
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return false
+        return if (top.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) typing else top.inside(half)
+    }
+
+    /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
+     * over both. Null while one of them has no window yet, or shows what the model may not see. */
+    private fun panes(all: List<AccessibilityWindowInfo>, focused: AccessibilityWindowInfo, app: String, beside: java.util.concurrent.Future<Inside?>?): List<Pane>? {
+        val boxes = boxes(all) ?: run { tornAt = 0; return emptyList() }
+        if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION) return emptyList()
+        val own = android.graphics.Rect().also(focused::getBoundsInScreen)
+        val edge = (40 * resources.displayMetrics.density).toInt()
+        if (boxes.all { android.graphics.Rect.intersects(it, android.graphics.Rect(own).apply { inset(edge, edge) }) }) return emptyList()
+        if (boxes.all { half -> focused.inside(half) || far(all, focused, half) != null }) tornAt = 0
+        return boxes.map { half ->
+            if (focused.inside(half)) return@map Pane(focused.id, app, half)
+            val window = far(all, focused, half) ?: return if (torn()) emptyList() else null
+            val other = (if (beside == null) into(window) else runCatching { beside.get() }.getOrNull()) ?: return null
+            if (other.barred) { barred = true; return null }
+            Pane(window.id, other.app, half)
+        }
+    }
+
+    private var tornAt = 0L
+    /** A busy phone sometimes forgets to put the halves back when the keyboard goes, and says that both apps are in one
+     * of them. That can last. Then the screen counts as whole, so that the model sees it and can leave. */
+    private fun torn(): Boolean {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (tornAt == 0L) tornAt = now
+        return now - tornAt > TORN_MS
+    }
+
+    private fun far(all: List<AccessibilityWindowInfo>, focused: AccessibilityWindowInfo, half: android.graphics.Rect) =
+        all.firstOrNull { it.isApp && it.inside(half) }.takeIf { it?.id != focused.id }
+
+    /** What a window beside the focused one shows. @param barred it is not for the model */
+    private class Inside(val app: String, val barred: Boolean)
+    private fun into(window: AccessibilityWindowInfo): Inside? {
+        val root = window.root ?: return null
+        val app = root.packageName?.toString() ?: return null
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) ||
+            field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType)))
+    }
+    // Each of the two apps answers when it has time. Ask both at once. The thread goes when nobody needs it.
+    private val aside = java.util.concurrent.ThreadPoolExecutor(1, 1, 10, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue()) { Thread(it, "window beside") }.apply { allowCoreThreadTimeOut(true) }
 
     // The deepest nodes under a point, outermost first.
     private fun under(x: Int, y: Int): List<AccessibilityNodeInfo> {
@@ -94,16 +222,20 @@ class SkydiveWindows : AccessibilityService() {
     /** An item of a list that sorts its touches by what made them, and throws away those of a service.
      * Android's own file list and file picker do. Such a list offers services a long press that the view
      * itself does not have, so the press can be asked for instead. */
-    fun item(x: Int, y: Int): AccessibilityNodeInfo? {
+    private fun item(path: List<AccessibilityNodeInfo>, x: Int, y: Int): AccessibilityNodeInfo? {
         // The list may have moved since Android last told us where things are.
-        return askable(under(x, y))?.takeIf {
+        return askable(path)?.takeIf {
             it.refresh() && it.isVisibleToUser && android.graphics.Rect().also(it::getBoundsInScreen).contains(x, y) }
     }
 
-    /** Joyride's own notification or tile. Only the user may press those. */
+    /** What a finger here would press. @param item to be asked for the press instead of touching it */
+    class Place(val item: AccessibilityNodeInfo?, val editable: Boolean)
+    fun place(x: Int, y: Int) = under(x, y).let { Place(item(it, x, y), it.lastOrNull()?.isEditable == true) }
+
+    /** The app's own notification or tile. Only the user may press those. */
     fun own(x: Int, y: Int): Boolean {
         if (windows.firstOrNull { it.isFocused }?.root?.packageName != "com.android.systemui") return false
-        val name = "Joyride" // In the name of the app, its tile and the title of its notification.
+        val name = getString(R.string.brand) // In the name of the app, its tile and the title of its notification.
         // The whole shade contains the notification too. Look only at pieces the size of one.
         val limit = resources.displayMetrics.heightPixels / 2
         return under(x, y).any { node ->
@@ -207,7 +339,13 @@ class SkydiveWindows : AccessibilityService() {
     }
 
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
-                      val input: Binding? = null)
+                      val input: Binding? = null, val panes: List<Pane> = emptyList(), val torn: Boolean = false) {
+        /** The half under a point. Null beside both, and on a screen that is not split. */
+        fun pane(x: Float, y: Float) = panes.firstOrNull { it.box.contains(x.toInt(), y.toInt()) }
+        /** Whether the same windows are in front. In a split screen the focus goes back and forth between two of them. */
+        fun beside(other: Target) = if (panes.isEmpty() || other.panes.isEmpty()) id == other.id && app == other.app
+            else panes.map { it.id to it.app } == other.panes.map { it.id to it.app }
+    }
     /** Asks other processes, some of which are slow to answer. Not for the main thread. */
     fun target(): Target? {
         barred = false
@@ -216,6 +354,7 @@ class SkydiveWindows : AccessibilityService() {
         val all = windows
         val focused = all.firstOrNull { it.isFocused } ?: return null
         if (focused.displayId != 0) return null
+        val beside = boxes(all)?.firstOrNull { !focused.inside(it) }?.let { far(all, focused, it) }?.let { window -> aside.submit<Inside?> { into(window) } }
         val bound = binding?.let {
             if (it.window == focused.id) it else {
                 main.post { if (binding === it) binding = null }
@@ -246,8 +385,10 @@ class SkydiveWindows : AccessibilityService() {
             barred = true
             return null
         }
+        // The picture shows both halves. What the model may not see in one of them hides the whole screen.
+        val panes = panes(all, focused, pkg, beside) ?: return null
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
-            field?.takeIf { it.isEditable }, input)
+            field?.takeIf { it.isEditable }, input, panes, tornAt > 0)
     }
 }
 
@@ -291,6 +432,16 @@ private fun AccessibilityNodeInfo.isUnclear(): Boolean {
         }
     }
     return false
+}
+
+private fun AccessibilityNodeInfo.first(limit: Int, wanted: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+    val pending = ArrayDeque(listOf(this))
+    repeat(limit) {
+        val node = pending.removeFirstOrNull() ?: return null
+        if (wanted(node)) return node
+        for (i in 0 until minOf(node.childCount, limit)) node.getChild(i)?.let(pending::addLast)
+    }
+    return null
 }
 
 private fun AccessibilityNodeInfo.offersLongPress() = AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK in actionList

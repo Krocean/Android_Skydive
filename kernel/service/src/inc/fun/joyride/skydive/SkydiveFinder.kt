@@ -19,6 +19,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import inc.`fun`.joyride.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -38,6 +40,7 @@ internal object AppNames {
         구글 킵, 킵, keep, google keep, keep notes
         유튜브, youtube
         유튜브 뮤직, youtube music
+        오토프렌드, autofriend, auto friend
         카카오톡, 카톡, kakaotalk
         인스타그램, 인스타, instagram
         페이스북, facebook
@@ -98,6 +101,17 @@ internal object AppNames {
             .ifEmpty { byAnotherName(apps, query).take(most) }
     }
 
+    /** "Maps + Notes" names two apps to open side by side, "+ Notes" one to open beside the app that is there.
+     * An app whose own name has a plus in it is still one app. */
+    fun pair(apps: List<App>, text: String): Pair<App?, App>? {
+        val whole = text.trim()
+        if (apps.any { it.label.trim().equals(whole, true) || it.english.trim().equals(whole, true) }) return null
+        if (whole.startsWith('+')) return find(apps, whole.drop(1), 1).firstOrNull()?.let { null to it }
+        val names = whole.split(Regex("\\s\\+\\s")).takeIf { it.size == 2 } ?: whole.split('+').takeIf { it.size == 2 } ?: return null
+        val (first, second) = names.map { find(apps, it, 1).firstOrNull() ?: return null }
+        return first to second
+    }
+
     private fun byAnotherName(apps: List<App>, query: String): List<App> {
         val name = query.removeSuffix("앱").removeSuffix("app")
         return SAME.asSequence().filter { query in it || name in it }
@@ -130,7 +144,8 @@ internal object AppNames {
 
 /** The model opens apps the way it does on a desktop: the search shortcut, a name, Return. Sent together they
  * open the app and nothing else is seen. The list only appears when the model stops to look at it. */
-internal class SkydiveFinder(private val context: Context, private val touched: () -> Unit, private val shown: (View?) -> Unit) {
+internal class SkydiveFinder(private val context: Context, private val touched: () -> Unit,
+    private val restyle: (String) -> Boolean = { false }, private val shown: (View?) -> Unit) {
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).roundToInt()
     @Volatile private var apps: List<AppNames.App> = emptyList()
     private var query = ""
@@ -178,7 +193,11 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         visible = false
     }
 
-    fun type(text: String): Boolean {
+    private var places: SplitScreen? = null
+    private var scope: CoroutineScope? = null
+    fun opens(scope: CoroutineScope, places: SplitScreen) { this.scope = scope; this.places = places }
+
+    suspend fun type(text: String): Boolean {
         val view = panel ?: return false
         if (selected) query = ""
         selected = false
@@ -188,7 +207,7 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         return true
     }
 
-    fun key(key: String): Reply {
+    suspend fun key(key: String): Reply {
         val view = panel ?: return Reply.FAILED
         when (key) {
             "back" -> { close(); return Reply.DONE }
@@ -203,18 +222,19 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
     }
     private var selected = false
 
-    private fun enter(): Boolean {
+    private suspend fun enter(): Boolean {
+        CursorWords.wish(query)?.let { if (restyle(it)) { close(); return true } }
+        AppNames.pair(apps, query)?.let { (first, second) ->
+            close()
+            return places?.both(first?.component, second.component ?: return false) == true
+        }
         val first = found.firstOrNull()
         return if (first != null) launch(first) else elsewhere()
     }
 
-    private fun launch(app: AppNames.App): Boolean {
-        val ok = runCatching {
-            context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                .setComponent(app.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
-        }.isSuccess
-        if (ok) close()
-        return ok
+    private suspend fun launch(app: AppNames.App): Boolean {
+        close()
+        return places?.alone(app.component ?: return false) == true
     }
 
     // Nothing on the phone has this name. Open it as an address, or hand it to the phone's own search.
@@ -245,7 +265,7 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
             setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         found.forEachIndexed { i, app -> view.addView(row(app.label, app.component?.let {
-            runCatching { context.packageManager.getActivityIcon(it) }.getOrNull() }, i == 0) { launch(app) }) }
+            runCatching { context.packageManager.getActivityIcon(it) }.getOrNull() }, i == 0) { scope?.launch { launch(app) } }) }
         if (found.isEmpty() && query.isNotBlank()) {
             val address = AppNames.address(query)
             view.addView(row(if (address != null) context.getString(R.string.finder_open, query.trim())

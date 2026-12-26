@@ -106,7 +106,8 @@ internal object SkydiveEditor {
         // dispatch() just rechecked the window and binding against the picture. Some editors
         // offer only a keyboard connection. Its own view of the text can still verify an edit.
         val node = if (target.input != null) null else {
-            val focus = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return no("no focus")
+            // On a split screen each half keeps a focus of its own, and Android names either of them.
+            val focus = (if (target.panes.isEmpty()) ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) else ax.focus(target.id)) ?: return no("no focus")
             if (!usable(focus, target)) return no("not editable")
             focus
         }

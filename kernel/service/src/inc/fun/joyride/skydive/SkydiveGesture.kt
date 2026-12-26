@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.graphics.Path
+import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
@@ -14,6 +15,8 @@ import android.view.ViewConfiguration
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
@@ -69,11 +72,18 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     }
 
     val holding get() = held != null
+    /** One touch at a time. On a split screen the other half may be in the middle of one. */
+    private val finger = Mutex()
+    private suspend fun turn(touch: suspend () -> Boolean) = finger.withLock { touch() }
 
     private fun at(x: Float, y: Float) = Path().apply { moveTo(x, y) }
     private fun line(x: Float, y: Float, toX: Float, toY: Float) = at(x, y).apply { lineTo(toX, toY) }
 
-    suspend fun tap(x: Float, y: Float, long: Boolean, twice: Boolean = false): Boolean {
+    /** @param fits asked last, when it is this touch's turn. @param after what must happen before anybody else touches. */
+    suspend fun tap(x: Float, y: Float, long: Boolean, twice: Boolean = false, after: suspend () -> Unit = {}, fits: suspend () -> Boolean = { true }) =
+        turn { if (!fits()) { refused = false; false } else press(x, y, long, twice).also { if (it) after() } }
+
+    private suspend fun press(x: Float, y: Float, long: Boolean, twice: Boolean): Boolean {
         refused = false
         if (held != null || !screen.contains(x.toInt(), y.toInt())) return no()
         overlay.point(x, y, true)
@@ -81,6 +91,12 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         // Both taps in one gesture. Android keeps the time between them, however busy the phone is.
         val second = if (twice) StrokeDescription(at(x, y), TAP_MS + GAP_MS, TAP_MS) else null
         return stroke(StrokeDescription(at(x, y), 0, TAP_MS), second)
+    }
+
+    /** Take the bar between two halves to where it lets go. It follows only a slow finger. */
+    suspend fun pull(from: PointF, to: PointF): Boolean {
+        refused = false
+        return held == null && turn { stroke(StrokeDescription(line(from.x, from.y, to.x, to.y), 0, 1_500)) }
     }
 
     /** Scroll the content by a distance, not by a flick. The finger stops before it lifts. */
@@ -111,7 +127,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     /** Browsers draw ahead of a fast finger and throw what it lets go of. Covering the last few pixels
      * slowly leaves the content where the finger is. */
-    private suspend fun swipe(x: Float, y: Float, toX: Float, toY: Float): Boolean {
+    private suspend fun swipe(x: Float, y: Float, toX: Float, toY: Float): Boolean = turn {
         val way = hypot(toX - x, toY - y)
         val near = 1 - minOf(EASE_PX, way / 2) / way
         val midX = x + (toX - x) * near
@@ -120,7 +136,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         open = true
         try {
             // Between the halves a cancel may already have taken the finger away.
-            return stroke(moving) && open &&
+            stroke(moving) && open &&
                 withContext(NonCancellable) { stroke(moving.continueStroke(line(midX, midY, toX, toY), 0, EASE_MS, false)) }
         } finally { open = false }
     }
@@ -130,8 +146,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         refused = false
         val area = RectF(bounds ?: screen).apply { inset(0f, maxOf(48 * density, height() * .15f)) }
         val x = area.centerX()
-        return if (down) stroke(StrokeDescription(line(x, area.bottom, x, area.top), 0, 70))
-            else stroke(StrokeDescription(line(x, area.top, x, area.bottom), 0, 70))
+        return turn { if (down) stroke(StrokeDescription(line(x, area.bottom, x, area.top), 0, 70))
+            else stroke(StrokeDescription(line(x, area.top, x, area.bottom), 0, 70)) }
     }
 
     suspend fun down(id: Long, x: Float, y: Float): Boolean {
@@ -151,7 +167,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         // Android rejects an empty continuation. Keep the existing pointer instead.
         if (x == touch.x && y == touch.y) return true
         val ms = (hypot(x - touch.x, y - touch.y) / density / 3f).toLong().coerceIn(32, 250)
-        overlay.point(x, y, false, ms)
+        overlay.point(x, y, false, ms, held = true)
         touch.stroke = touch.stroke.continueStroke(line(touch.x, touch.y, x, y), 0, ms, true)
         touch.x = x
         touch.y = y

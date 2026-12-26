@@ -2,14 +2,14 @@
     <string name="skydive_access_title">이 계정에서는 스카이다이브를 쓸 수 없습니다</string>
     <string name="skydive_access_detail">스카이다이브는 유럽 연합·스위스·영국을 뺀 지원 지역에서 ChatGPT Pro로 쓸 수 있습니다. <a href="https://openai.com/index/meet-skydive/">자세히&#160;보기</a></string>
     <string name="switch_account">계정 바꾸기</string>
-    <string name="controls_name">Joyride 조작</string>
-    <string name="controls_wait">Joyride 조작에 연결하는 중…</string>
-    <string name="controls_timeout">Joyride 조작이 연결되지 않았습니다. 시작을 다시 눌러 주세요.</string>
-    <string name="controls_hint">%1$s을 누르세요.\n막혀 있으면 Joyride로 돌아오세요.</string>
+    <string name="controls_name">Autofriend 조작</string>
+    <string name="controls_wait">Autofriend 조작에 연결하는 중…</string>
+    <string name="controls_timeout">Autofriend 조작이 연결되지 않았습니다. 시작을 다시 눌러 주세요.</string>
+    <string name="controls_hint">%1$s을 누르세요.\n막혀 있으면 Autofriend로 돌아오세요.</string>
     <string name="home_credit"><a href="https://x.com/fundotinc">fun.inc</a>의 Joyride를 고친 앱\nOpenAI와 관련이 없습니다</string>
     <string name="replay_setup">처음 안내 다시 보기</string>
     <string name="sign_out">로그아웃</string>
-    <string name="widget_name">Joyride 시작</string>
+    <string name="widget_name">Autofriend 시작</string>
     <string name="widget_description">음성으로 시작합니다.</string>
     <string name="add_widget">홈 화면에 위젯 추가</string>
     <string name="assist_key">측면 버튼으로 시작하기</string>
@@ -20,8 +20,8 @@
     <string name="tile_active">켜짐</string>
     <string name="tile_inactive">꺼짐</string>
     <string name="tile_already_added">빠른 설정에 이미 있습니다.</string>
-    <string name="manual_tile">빠른 설정을 열고 편집을 눌러 Joyride를 넣어 주세요.</string>
-    <string name="manual_widget">홈 화면의 빈 곳을 길게 누른 뒤 위젯 → Joyride → Joyride 시작을 고르세요.</string>
+    <string name="manual_tile">빠른 설정을 열고 편집을 눌러 Autofriend를 넣어 주세요.</string>
+    <string name="manual_widget">홈 화면의 빈 곳을 길게 누른 뒤 위젯 → Autofriend → Autofriend 시작을 고르세요.</string>
     <string name="connecting" tools:ignore="TypographyEllipsis">연결 중...</string>
     <string name="listening">듣는 중</string>
     <string name="mute_microphone">마이크 끄기</string>
@@ -29,7 +29,7 @@
     <string name="microphone_muted">마이크가 꺼져 있습니다</string>
     <string name="connecting_muted">마이크를 끈 채 연결하는 중…</string>
     <string name="working">일하는 중</string>
-    <string name="access">사용하는 동안 Joyride가 지금 쓰는 창을 읽고, 대신 누르고 밀고 글을 넣습니다. 화면 공유는 따로 시작합니다. 화면 맨 위의 상태 글을 누르면 끝낼 수 있습니다.</string>
+    <string name="access">사용하는 동안 Autofriend가 지금 쓰는 창을 읽고, 대신 누르고 밀고 글을 넣습니다. 화면 공유는 따로 시작합니다. 화면 맨 위의 상태 글을 누르면 끝낼 수 있습니다.</string>
     <string name="meet_joy">포장을 열어 조이를 만나 보세요</string>
     <string name="greeting">안녕하세요, 조이예요.</string>
     <string name="sharing_notice">사용하는 동안 마이크 소리와 화면을 ChatGPT에 보냅니다.</string>
@@ -41,15 +41,15 @@
     <string name="retry_help"><b>^1</b>을 누르고\n<b>^1 사용</b>을 켜세요.</string>
     <string name="still_blocked">아직 막혀 있나요?</string>
     <string name="open_accessibility">접근성 열기</string>
-    <string name="start_voice">음성으로 Joyride 시작</string>
-    <string name="sign_about">Joyride: %1$s</string>
+    <string name="start_voice">음성으로 Autofriend 시작</string>
+    <string name="sign_about">Autofriend: %1$s</string>
     <string name="stop_session">끝내기</string>
-    <string name="session_active">Joyride 사용 중</string>
+    <string name="session_active">Autofriend 사용 중</string>
     <string name="session_note">화면을 만지면 하던 일을 멈춥니다. 다시 말하면 움직입니다.</string>
     <string name="sign_in_channel">로그인</string>
     <string name="signing_in">ChatGPT에 로그인하는 중…</string>
-    <string name="return_to_finish">Joyride로 돌아가면 로그인이 끝납니다. 이 탭은 닫아도 됩니다.</string>
-    <string name="login_cancelled">로그인이 끝나지 않았습니다. Joyride로 돌아가 다시 시도해 주세요.</string>
+    <string name="return_to_finish">Autofriend로 돌아가면 로그인이 끝납니다. 이 탭은 닫아도 됩니다.</string>
+    <string name="login_cancelled">로그인이 끝나지 않았습니다. Autofriend로 돌아가 다시 시도해 주세요.</string>
     <string name="pill_timeout">한 번에 쓸 수 있는 30분이 지났습니다. 다시 시작하면 이어서 쓸 수 있습니다.</string>
 
     <string name="state_connecting">연결 중</string>
@@ -85,7 +85,7 @@
     <string name="end_failed">ChatGPT가 연결을 끝냈습니다. 다시 시작해 주세요.</string>
     <string name="end_server">ChatGPT가 지금 받아 주지 않습니다. 잠시 뒤 다시 시작해 주세요.</string>
     <string name="end_limit">스카이다이브 사용량을 다 썼습니다. 시간이 지나 다시 채워지면 시작해 주세요.</string>
-    <string name="end_sign_in">로그인이 풀렸습니다. Joyride의 설정에서 계정 바꾸기를 눌러 다시 로그인해 주세요.</string>
+    <string name="end_sign_in">로그인이 풀렸습니다. Autofriend의 설정에서 계정 바꾸기를 눌러 다시 로그인해 주세요.</string>
 
     <string name="depth">생각 깊이</string>
     <string name="depth_quick">빠르게</string>
@@ -119,14 +119,14 @@
     <string name="error_timeout">로그인 시간이 지났습니다. 다시 시도해 주세요.</string>
     <string name="error_exchange">OpenAI가 로그인을 마치지 못했습니다. 잠시 뒤 다시 시도해 주세요.</string>
     <string name="error_browser">로그인이 끝나지 않았습니다. 브라우저를 확인하고 다시 시도해 주세요.</string>
-    <string name="hold_app">Joyride를 길게 누른 뒤 앱 정보를 누르세요.</string>
+    <string name="hold_app">Autofriend를 길게 누른 뒤 앱 정보를 누르세요.</string>
     <string name="open_settings">안드로이드 설정에서 접근성을 여세요.</string>
     <string name="need_microphone">음성으로 시작하려면 마이크를 허용해 주세요.</string>
     <string name="microphone_blocked">마이크가 막혀 있습니다</string>
     <string name="microphone_blocked_note">앱 정보에서 권한 → 마이크 → 앱 사용 중에만 허용을 고른 뒤 다시 시작해 주세요.</string>
     <string name="intro_fast">아주 빠르게.</string>
 
-    <string name="brand">Joyride</string>
+    <string name="brand">Autofriend</string>
     <string name="say_this">이렇게 말해 보세요</string>
     <string name="settings">설정</string>
     <string name="settings_start">빨리 시작하고 끝내기</string>

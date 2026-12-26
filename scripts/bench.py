@@ -50,10 +50,12 @@ class Bench:
                 f"pm grant {self.package} android.permission.POST_NOTIFICATIONS 2>/dev/null; "
                 f"settings put secure enabled_accessibility_services {service}; settings put secure accessibility_enabled 1")
 
+    part = 0  # 가상 기기는 화면을 CPU로 압축한다. 2나 4면 가로세로를 그만큼 줄여 압축해, 압축기가 있는 폰에 가깝게 잰다.
+
     def start(self, measure=False, wait=25, level="1f", kbps=0, most=0):
         self.allow()
         for _ in range(20):
-            if self.call("arm", {"measure": measure, "level": level, "kbps": kbps, "most": most})["controls"]: break
+            if self.call("arm", {"measure": measure, "level": level, "kbps": kbps, "most": most, "part": self.part})["controls"]: break
             time.sleep(0.5)
         else: raise RuntimeError("접근성 서비스가 붙지 않음")
         self.sh(f"am start -W -n {self.package}/inc.fun.joyride.skydive.BenchStart")
@@ -102,7 +104,7 @@ if __name__ == "__main__":
     ask = argparse.ArgumentParser()
     ask.add_argument("-s", required=True); ask.add_argument("-p", default="inc.fun.joyride.debug")
     ask.add_argument("--stamp", type=int); ask.add_argument("--split", action="store_true"); ask.add_argument("--measure", action="store_true")
-    ask.add_argument("--level", default="1f"); ask.add_argument("--kbps", type=int, default=0)
+    ask.add_argument("--level", default="1f"); ask.add_argument("--kbps", type=int, default=0); ask.add_argument("--part", type=int, default=0)
     ask.add_argument("what", choices=["start", "look", "do", "stop", "state", "stats"]); ask.add_argument("arg", nargs="?")
     got = ask.parse_args(); bench = Bench(got.s, got.p)
     out = (bench.start(got.measure, level=got.level, kbps=got.kbps) if got.what == "start" else bench.look(got.arg) if got.what == "look"

@@ -14,7 +14,9 @@ import kotlin.math.sin
 /** How the cursor looks. It never changes where a touch lands: the tip is always on the point. */
 internal data class CursorStyle(
     val shape: Shape = Shape.JOY, val tint: Int = Color.WHITE, val size: Int = SIZE,
-    val press: Press = Press.RING, val eyes: Boolean = true, private val ownTip: PointF = PointF(), private val ownAt: Long = 0
+    val press: Press = Press.RING, val eyes: Boolean = true, private val ownTip: PointF = PointF(), private val ownAt: Long = 0,
+    /** The color in the other half of a split screen. 0 for one that goes with this. */
+    val mate: Int = 0
 ) {
     /** The tip and the eyes are parts of the picture's width. Every shape lies below and to the right of its tip. */
     enum class Shape(val label: Int, val art: Int, val tip: PointF, val left: PointF, val right: PointF, val eye: Float) {
@@ -38,28 +40,39 @@ internal data class CursorStyle(
         return if (shape == Shape.OWN || dark || hsv[1] < .15f) SKY else tint
     }
 
+    /** The pointer for the other half of a split screen. The same one, but told apart at a glance. */
+    fun other(): CursorStyle {
+        if (mate != 0) return copy(tint = mate)
+        val hsv = FloatArray(3).also { Color.colorToHSV(tint, it) }
+        return copy(tint = if (dark || hsv[1] < .15f) SKY else Color.HSVToColor(floatArrayOf((hsv[0] + 150) % 360, hsv[1], hsv[2])))
+    }
+
     /** The first look again, with the photo kept for later. */
     fun plain() = CursorStyle(ownTip = ownTip, ownAt = ownAt)
 
-    fun picture(context: Context, px: Int): Bitmap = synchronized(drawn) {
-        val key = copy(size = 0, press = Press.RING) to px
-        drawn.get(key) ?: paint(context, px).also { drawn.put(key, it) }
+    /** @param rim room on every side for a softer shadow. */
+    fun picture(context: Context, px: Int, rim: Int = 0): Bitmap = synchronized(drawn) {
+        val key = Triple(copy(size = 0, press = Press.RING, mate = 0), px, rim)
+        drawn.get(key) ?: paint(context, px, rim).also { drawn.put(key, it) }
     }
 
-    private fun paint(context: Context, px: Int): Bitmap {
-        val art = if (shape == Shape.OWN) BitmapFactory.decodeFile(own(context).path) ?: return copy(shape = Shape.JOY).paint(context, px)
+    private fun paint(context: Context, px: Int, rim: Int): Bitmap {
+        val art = if (shape == Shape.OWN) BitmapFactory.decodeFile(own(context).path) ?: return copy(shape = Shape.JOY).paint(context, px, rim)
             else dyed(context)
         // Halve first. A single large step would leave rough edges.
         val half = if (px * 2 <= art.width) Bitmap.createScaledBitmap(art, art.width / 2, art.height / 2, true) else art
         val body = Bitmap.createScaledBitmap(half, px.coerceAtLeast(1), px.coerceAtLeast(1), true)
         // A thin shadow all round, or a white cursor has no edge on a white page.
-        val out = Bitmap.createBitmap(body.width, body.height, Bitmap.Config.ARGB_8888)
-        val at = IntArray(2)
-        val shade = body.extractAlpha(Paint().apply { maskFilter = BlurMaskFilter(px * .035f + .5f, BlurMaskFilter.Blur.NORMAL) }, at)
-        Canvas(out).apply {
-            drawBitmap(shade, at[0].toFloat(), at[1] + px * .012f, Paint().apply { color = 0x99101218.toInt() })
-            drawBitmap(body, 0f, 0f, null)
+        val out = Bitmap.createBitmap(body.width + 2 * rim, body.height + 2 * rim, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        fun shade(blur: Float, down: Float, color: Int) {
+            val at = IntArray(2)
+            val shape = body.extractAlpha(Paint().apply { maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) }, at)
+            canvas.drawBitmap(shape, rim + at[0].toFloat(), rim + at[1] + down, Paint().apply { this.color = color })
         }
+        if (rim > 0) shade(rim * .45f, rim * .2f, 0x5c101428)
+        shade(px * .035f + .5f, px * .012f, 0x99101218.toInt())
+        canvas.drawBitmap(body, rim.toFloat(), rim.toFloat(), null)
         return out
     }
 
@@ -100,7 +113,7 @@ internal data class CursorStyle(
     }
 
     fun save(context: Context) = store(context).edit().putString("shape", shape.name).putInt("tint", tint).putInt("size", size)
-        .putString("press", press.name).putBoolean("eyes", eyes).putFloat("tipX", ownTip.x).putFloat("tipY", ownTip.y).putLong("own", ownAt).apply()
+        .putString("press", press.name).putBoolean("eyes", eyes).putFloat("tipX", ownTip.x).putFloat("tipY", ownTip.y).putLong("own", ownAt).putInt("mate", mate).apply()
 
     companion object {
         const val SIZE = 32
@@ -120,7 +133,7 @@ internal data class CursorStyle(
             return CursorStyle(if (shape == Shape.OWN && !hasOwn(context)) Shape.JOY else shape,
                 saved.getInt("tint", Color.WHITE) or (255 shl 24), saved.getInt("size", SIZE).coerceIn(SMALL, LARGE),
                 Press.entries.firstOrNull { it.name == saved.getString("press", null) } ?: Press.RING, saved.getBoolean("eyes", true),
-                PointF(saved.getFloat("tipX", 0f), saved.getFloat("tipY", 0f)), saved.getLong("own", 0))
+                PointF(saved.getFloat("tipX", 0f), saved.getFloat("tipY", 0f)), saved.getLong("own", 0), saved.getInt("mate", 0))
         }
 
         /** Keep a small copy of a picture the user chose, if it is still [wanted] once read.

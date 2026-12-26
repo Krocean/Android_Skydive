@@ -39,11 +39,9 @@ class OverlayTest {
             // Joy keeps animating, so don't wait for ActivityScenario's idle check.
             repeat(8) {
                 driver.runOnMainSync {
-                    val cursor = pointer.getChildAt(1)
-                    assertEquals("No words beside the cursor", 2, pointer.childCount)
-                    assertEquals(1f, cursor.alpha, 0f)
-                    assertEquals(pointer.width * .38f, cursor.x + cursor.width / 2f, 1f)
-                    angles.add(cursor.rotation)
+                    assertTrue(pointer.seen)
+                    assertEquals(pointer.width * .38f, pointer.boxes().single().centerX(), 3 * pointer.resources.displayMetrics.density)
+                    angles.add(pointer.angle)
                 }
                 Thread.sleep(145)
             }
@@ -51,16 +49,16 @@ class OverlayTest {
             driver.runOnMainSync {
                 pointer.targetChanged(true)
                 pointer.ready()
-                assertEquals("A still screen stays still", 0f, pointer.getChildAt(1).rotation, 0f)
-                assertEquals(1f, pointer.getChildAt(1).alpha, 0f)
+                assertEquals("A still screen stays still", 0f, pointer.angle, 0f)
+                assertTrue(pointer.seen)
             }
             Thread.sleep(2_000)
             driver.runOnMainSync {
-                assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
+                assertFalse(pointer.seen)
                 pointer.point(100f, 200f, press = true)
-                assertEquals(1f, pointer.getChildAt(1).alpha, 0f)
+                assertTrue(pointer.seen)
                 pointer.targetChanged(false)
-                assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
+                assertFalse(pointer.seen)
             }
         }
     }
@@ -91,19 +89,18 @@ class OverlayTest {
                 val size = View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY)
                 for (x in listOf(10f, 790f)) for (y in listOf(10f, 790f)) {
                     val pointer = SkydivePointer(activity)
-                    val cursor = pointer.getChildAt(1)
                     // A first move can arrive before WindowManager has laid out the overlay.
                     pointer.targetChanged(true)
                     pointer.point(x, y)
                     pointer.measure(size, size)
                     pointer.layout(0, 0, 800, 800)
-                    assertEquals(x, cursor.x + cursor.pivotX, .001f)
-                    assertEquals(y, cursor.y + cursor.pivotY, .001f)
-                    assertEquals(x > 400, cursor.scaleX < 0)
-                    assertEquals(y > 400, cursor.scaleY < 0)
-                    assertEquals(1f, cursor.alpha, 0f)
+                    assertEquals(x, pointer.tip.x, .001f)
+                    assertEquals(y, pointer.tip.y, .001f)
+                    assertEquals(x > 400, pointer.flippedX)
+                    assertEquals(y > 400, pointer.flippedY)
+                    assertTrue(pointer.seen)
                     pointer.targetChanged(false)
-                    assertEquals(0f, cursor.alpha, 0f)
+                    assertFalse(pointer.seen)
                 }
             }
         }
@@ -116,7 +113,7 @@ class OverlayTest {
             lateinit var pointer: SkydivePointer
             scenario.onActivity { activity ->
                 pointer = SkydivePointer(activity)
-                assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
+                assertFalse(pointer.seen)
                 pointer.targetChanged(true)
                 pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laidOut.countDown() }
                 activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -125,32 +122,67 @@ class OverlayTest {
             val x = 80f
             val y = 210f
             scenario.onActivity {
-                val cursor = pointer.getChildAt(1)
-                assertEquals(1f, cursor.alpha, 0f)
+                assertTrue(pointer.seen)
                 pointer.point(x, y)
                 pointer.point(x, y, press = true)
-                if (ValueAnimator.areAnimatorsEnabled()) assertTrue(cursor.x + cursor.pivotX > x)
-                cursor.postOnAnimation(object : Runnable {
+                if (ValueAnimator.areAnimatorsEnabled()) assertTrue(pointer.tip.x > x)
+                pointer.postOnAnimation(object : Runnable {
                     override fun run() {
-                        if (abs(cursor.x + cursor.pivotX - x) < .001f &&
-                            abs(cursor.y + cursor.pivotY - y) < .001f) arrived.countDown()
-                        else if (cursor.isAttachedToWindow) cursor.postOnAnimation(this)
+                        if (abs(pointer.tip.x - x) < .001f && abs(pointer.tip.y - y) < .001f) arrived.countDown()
+                        else if (pointer.isAttachedToWindow) pointer.postOnAnimation(this)
                     }
                 })
             }
             assertTrue(arrived.await(3, TimeUnit.SECONDS))
             scenario.onActivity {
-                val cursor = pointer.getChildAt(1)
                 pointer.targetChanged(true)
-                assertEquals(1f, cursor.alpha, 0f)
+                assertTrue(pointer.seen)
                 pointer.targetChanged(false)
                 pointer.point(25f, 30f)
-                assertEquals(0f, cursor.alpha, 0f)
+                assertFalse(pointer.seen)
                 pointer.targetChanged(true)
-                assertEquals(1f, cursor.alpha, 0f)
-                assertEquals(x, cursor.x + cursor.pivotX, .001f)
-                assertEquals(y, cursor.y + cursor.pivotY, .001f)
+                assertTrue(pointer.seen)
+                assertEquals(x, pointer.tip.x, .001f)
+                assertEquals(y, pointer.tip.y, .001f)
             }
+        }
+    }
+
+    // Over other apps Android carries the cursor. What the user sees must still be where the touch lands.
+    @Test fun aFloatingCursorIsWhereItPoints() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val driver = InstrumentationRegistry.getInstrumentation()
+            val laid = CountDownLatch(1)
+            var told = 0
+            lateinit var pointer: SkydivePointer
+            scenario.onActivity { activity ->
+                pointer = SkydivePointer(activity, moved = { told++ })
+                pointer.restyle(CursorStyle(CursorStyle.Shape.ARROW, Color.RED, CursorStyle.LARGE, eyes = false))
+                activity.setContentView(FrameLayout(activity).apply { setBackgroundColor(Color.WHITE); addView(pointer, MATCH_PARENT, MATCH_PARENT) })
+                pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laid.countDown() }
+            }
+            assertTrue(laid.await(3, TimeUnit.SECONDS))
+            val red = { c: Int -> Color.red(c) > 200 && Color.green(c) < 90 && Color.blue(c) < 90 }
+            fun picture() = driver.uiAutomation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+            for ((x, y) in listOf(300f to 900f, 700f to 1_200f, pointer.width - 6f to 1_500f)) {
+                driver.runOnMainSync {
+                    pointer.restyle(CursorStyle(CursorStyle.Shape.ARROW, Color.RED, CursorStyle.LARGE, eyes = false))
+                    pointer.targetChanged(true)
+                    pointer.point(x, y, press = true)
+                }
+                Thread.sleep(900)
+                val seen = picture()
+                val found = buildList { for (i in 0 until seen.width) for (j in y.toInt() - 60..y.toInt() + 260) if (red(seen.getPixel(i, j))) add(i to j) }
+                assertTrue("$x,$y is shown", found.size > 500)
+                val near = if (x > pointer.width - 100) found.maxOf { it.first } else found.minOf { it.first }
+                assertEquals("$x,$y across", x, near.toFloat(), 12f)
+                assertEquals("$x,$y down", y, found.minOf { it.second }.toFloat(), 12f)
+            }
+            driver.runOnMainSync { pointer.hide() }
+            Thread.sleep(400)
+            val gone = picture()
+            assertTrue("It is gone at once", (0 until gone.width step 3).none { i -> (900 until 1_700 step 3).any { j -> red(gone.getPixel(i, j)) } })
+            assertTrue("Every change was told", told > 3)
         }
     }
 

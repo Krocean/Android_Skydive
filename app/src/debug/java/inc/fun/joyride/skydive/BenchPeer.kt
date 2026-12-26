@@ -314,6 +314,16 @@ internal class BenchPeer(context: Context, config: JSONObject) : AutoCloseable {
         return out
     }
 
+    /** The last picture's name, and its colours (Y, U, V) at these points: [[x, y], …]. */
+    fun colours(at: JSONArray): JSONObject = synchronized(this) {
+        val (stamp, image) = last!!
+        JSONObject().put("stamp", stamp).put("yuv", JSONArray((0 until at.length()).map { i ->
+            val x = at.getJSONArray(i).getInt(0).coerceIn(0, image.width - 1); val y = at.getJSONArray(i).getInt(1).coerceIn(0, image.height - 1)
+            JSONArray(listOf(image.dataY.get(y * image.strideY + x).toInt() and 255, image.dataU.get(y / 2 * image.strideU + x / 2).toInt() and 255,
+                image.dataV.get(y / 2 * image.strideV + x / 2).toInt() and 255))
+        }))
+    }
+
     fun picture(): Bitmap {
         val image = synchronized(this) { last!!.second.also { it.retain() } }
         try { return bitmap(image) } finally { image.release() }

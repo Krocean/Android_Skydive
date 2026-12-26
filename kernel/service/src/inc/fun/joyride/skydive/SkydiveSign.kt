@@ -104,7 +104,9 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
         // The words stay inside the status bar. The place to press is as large as a finger needs.
         addView(FrameLayout(ax).apply { addView(words, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER)) },
             FrameLayout.LayoutParams(WRAP_CONTENT, tall, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        minimumWidth = dp(56)
+        // The two words that take turns all the time need the same room. A window of another size is a new one to Android.
+        minimumWidth = maxOf(dp(56), listOf(R.string.state_listening, R.string.state_working).maxOf {
+            kotlin.math.ceil(words.paint.measureText(ax.getString(it))).toInt() + words.paddingLeft + words.paddingRight })
         words.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         if (keys == null) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO else {
             isClickable = true
@@ -131,7 +133,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
 
     fun attach() = wm.addView(sign, layout(WRAP_CONTENT, maxOf(tall, dp(48)), if (keys == null) FLAG_NOT_TOUCHABLE else 0).apply {
         x = beside()
-        title = "Joyride state"
+        title = "Autofriend state"
     })
 
     /** Right of the camera. Android keeps the clock and its own sharing sign left of it, and no app draws there. */
@@ -210,7 +212,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
         wm.addView(view, layout(wide(), WRAP_CONTENT, FLAG_KEEP_SCREEN_ON).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = topInset + dp(4)
-            title = "Joyride question"
+            title = "Autofriend question"
         })
         // The user may be looking elsewhere, and what is under a finger just now must not become an answer.
         view.alpha = .6f

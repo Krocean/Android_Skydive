@@ -176,7 +176,7 @@ internal class SkydivePeer(context: Context, private val task: String, val shots
                 if (live && !closed) main.post {
                     if (!closed && owner?.frame(shot.scene, stamp, w, h) == true) calls.post("frame", JSONObject()
                         .put("input_window", shot.scene).put("frame_id", stamp).put("input_video_capture_ntp_ms", stamp)
-                        .put("width", w).put("height", h))
+                        .put("width", w).put("height", h).apply { owner?.halves(shot.scene)?.let { put("panes", it) } })
                 }
             }, { main.post { if (!closed) owner?.struggling() } }, { finish(R.string.end_video) }, clock)
                 .also { encoder = it }

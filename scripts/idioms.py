@@ -86,7 +86,7 @@ class Phone(Bench):
 
     def focus(self):
         # 화면 공유가 만든 가상 화면에는 초점 창이 없어 null로 나온다.
-        out = self.sh("dumpsys window | grep mCurrentFocus | grep -v null | head -1; dumpsys activity activities | grep -m1 topResumedActivity; dumpsys input_method | grep -m1 mInputShown; dumpsys window windows | grep -m1 'Joyride app search'")
+        out = self.sh("dumpsys window | grep mCurrentFocus | grep -v null | head -1; dumpsys activity activities | grep -m1 topResumedActivity; dumpsys input_method | grep -m1 mInputShown; dumpsys window windows | grep -m1 ' app search'")
         return out
 
 

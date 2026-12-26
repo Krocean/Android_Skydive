@@ -1,87 +1,245 @@
 package inc.`fun`.joyride.skydive
 
+import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.*
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.Surface
+import android.view.SurfaceControl
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.animation.PathInterpolator
-import android.widget.FrameLayout
-import android.widget.ImageView
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** A small picture that Android carries over the screen by itself. Moving it draws nothing again: not on a layer as
+ * large as the screen, and not while the main thread waits, which every touch needs. */
+private class Sprite(private val name: String, private val order: Int) {
+    private var control: SurfaceControl? = null
+    private var surface: Surface? = null
+    private var side = 0
+    private var shown = false
+    /** What it shows. The same is not drawn twice. */
+    private var face: Any? = null
+
+    fun draw(side: Int, face: Any, paint: (Canvas) -> Unit) {
+        if (face == this.face && surface != null) return
+        if (side != this.side) close()
+        val surface = surface ?: SurfaceControl.Builder().setName(name).setBufferSize(side, side).setFormat(PixelFormat.TRANSLUCENT)
+            .setHidden(true).build().let { control = it; this.side = side; Surface(it).also { made -> surface = made } }
+        val canvas = surface.lockCanvas(null)
+        canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+        paint(canvas)
+        surface.unlockCanvasAndPost(canvas)
+        this.face = face
+    }
+
+    /** @return false when the window it belongs to is not on the screen yet. */
+    fun place(change: SurfaceControl.Transaction, window: View, x: Float, y: Float, wide: Float, tall: Float, alpha: Float): Boolean {
+        val control = control ?: return true
+        if (alpha <= 0f) {
+            if (shown) change.setVisibility(control, false)
+            shown = false
+            return true
+        }
+        if (!shown) {
+            // Android may have given the window another surface in the meantime.
+            change.merge(window.rootSurfaceControl?.buildReparentTransaction(control) ?: return false)
+            change.setLayer(control, order).setVisibility(control, true)
+            shown = true
+        }
+        change.setPosition(control, x, y).setScale(control, wide, tall).setAlpha(control, alpha)
+        return true
+    }
+
+    fun close() {
+        control?.let { SurfaceControl.Transaction().reparent(it, null).apply() }
+        surface?.release()
+        control?.release()
+        surface = null
+        control = null
+        face = null
+        shown = false
+        side = 0
+    }
+}
+
 /** The cursor tip, pulse and injected touch all share the same screen coordinate.
- * Only the images move. Gesture delivery never waits for an animation. */
-internal class SkydivePointer(context: Context) : FrameLayout(context) {
+ * Only pictures move. Gesture delivery never waits for an animation.
+ * @param moved given for a cursor over other apps, which is made of [Sprite]s. It is told about every change before
+ * Android gets it. Without it this view draws the cursor itself. */
+internal class SkydivePointer(context: Context, private val second: Boolean = false,
+    private val moved: ((SurfaceControl.Transaction) -> Unit)? = null) : View(context) {
+    /** A way from 0 to 1. */
+    private class Course(private val curve: TimeInterpolator) {
+        private var since = 0L
+        private var ms = 0f
+        var on = false
+            private set
+        fun start(ms: Long) {
+            since = SystemClock.uptimeMillis()
+            this.ms = ms * ValueAnimator.getDurationScale()
+            on = this.ms > 0
+        }
+        fun stop() { on = false }
+        fun at(now: Long): Float {
+            if (!on) return 1f
+            val share = ((now - since) / ms).coerceAtLeast(0f)
+            if (share >= 1f) on = false
+            return if (on) curve.getInterpolation(share) else 1f
+        }
+    }
     private val d = resources.displayMetrics.density
-    private val glide = PathInterpolator(.2f, 0f, .15f, 1f)
     private val ink = 0xff161522.toInt()
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
     private var available = false
     private var connecting = false
-    private var style = CursorStyle.of(context)
+    private var style = look()
+    private fun look() = CursorStyle.of(context).let { if (second) it.other() else it }
     private val side get() = (style.size * d).toInt()
-    private val cursor = ImageView(context).apply {
-        setLayerType(LAYER_TYPE_SOFTWARE, Paint().apply {
-            setShadowLayer(2.5f*d, 0f, 1f*d, 0xbd10142c.toInt())
-        })
-    }
-    // Animate only rotation, around the tip. Gliding and pressing own translation and scale.
+    private val tipX get() = style.tip.x * side
+    private val tipY get() = style.tip.y * side
+
+    /** Where the tip is now. */
+    val tip = PointF()
+    var seen = false
+        private set
+    /** Near the right and the lower edge the picture lies on the other side of its tip. */
+    var flippedX = false
+        private set
+    var flippedY = false
+        private set
+    /** Around the tip, only while connecting. Gliding and pressing go on beside it. */
+    var angle = 0f
+        private set
+    private var wide = 1f
+    private var tall = 1f
+    private val start = PointF()
+    private val trip = Course(PathInterpolator(.2f, 0f, .15f, 1f))
+    private val dent = PointF()
+    private val spring = Course(OvershootInterpolator(2f))
+    private val ring = PointF()
+    private var ringScale = 1f
+    private var ringAlpha = 0f
+    private val pulse = Course(AccelerateDecelerateInterpolator())
     private val idle = CursorIdle()
-    private val rocking = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = CursorIdle.PERIOD_MS
-        repeatCount = ValueAnimator.INFINITE
-        addUpdateListener { cursor.rotation = idle.angle(it.currentPlayTime) }
-    }
-    private val pulse = object : View(context) {
-        private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-        override fun onDraw(canvas: Canvas) {
-            val dot = style.press == CursorStyle.Press.DOT
-            val radius = if (dot) DOT*d else 27*d
-            pen.style = if (dot) Paint.Style.FILL else Paint.Style.STROKE
-            pen.color = ink
-            pen.strokeWidth = 5 * d
-            canvas.drawCircle(width/2f, height/2f, if (dot) radius + d else radius, pen)
-            pen.color = style.mark
-            pen.strokeWidth = 3 * d
-            canvas.drawCircle(width/2f, height/2f, radius, pen)
-        }
-    }
+    private var rockingSince = 0L
+    private val rocking get() = rockingSince > 0
+
+    private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val plain = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val body = Sprite("Autofriend cursor", 2)
+    private val halo = Sprite("Autofriend touch", 1)
+    /** Room around the picture in its sprite, for the shadow and for rocking. */
+    private val rim = (6 * d).toInt()
+
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        clipChildren = false
         // Touch coordinates and the parked cursor are measured from the left edge.
         layoutDirection = LAYOUT_DIRECTION_LTR
-        addView(pulse, (62*d).toInt(), (62*d).toInt())
-        addView(cursor, side, side)
-        dress()
-        targetChanged(false)
+        setWillNotDraw(moved != null)
     }
 
-    private fun dress() {
-        cursor.setImageBitmap(style.picture(context, side))
-        cursor.layoutParams = cursor.layoutParams.apply { width = side; height = side }
-        cursor.pivotX = style.tip.x * side
-        cursor.pivotY = style.tip.y * side
-        pulse.invalidate()
+    private fun drawRing(canvas: Canvas, x: Float, y: Float, scale: Float, alpha: Float) {
+        val dot = style.press == CursorStyle.Press.DOT
+        val radius = (if (dot) DOT else RING) * d * scale
+        pen.style = if (dot) Paint.Style.FILL else Paint.Style.STROKE
+        pen.color = ink
+        pen.alpha = (alpha * 255).toInt()
+        pen.strokeWidth = 5 * d * scale
+        canvas.drawCircle(x, y, if (dot) radius + d * scale else radius, pen)
+        pen.color = style.mark
+        pen.alpha = (alpha * 255).toInt()
+        pen.strokeWidth = 3 * d * scale
+        canvas.drawCircle(x, y, radius, pen)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (ringAlpha > 0f) drawRing(canvas, ring.x, ring.y, ringScale, ringAlpha)
+        if (!seen) return
+        canvas.save()
+        canvas.translate(tip.x, tip.y)
+        canvas.scale(if (flippedX) -wide else wide, if (flippedY) -tall else tall)
+        canvas.rotate(angle)
+        canvas.drawBitmap(style.picture(context, side, rim), -tipX - rim, -tipY - rim, plain)
+        canvas.restore()
+    }
+
+    // Everything that moves takes its next step when the display does.
+    private var due = false
+    private val frame = Choreographer.FrameCallback { now -> due = false; if (isAttachedToWindow) step(now / 1_000_000) }
+    private fun go() {
+        if (!due) { due = true; Choreographer.getInstance().postFrameCallback(frame) }
+    }
+
+    private fun step(now: Long) {
+        trip.at(now).let { tip.set(start.x + ((destination?.x ?: tip.x) - start.x) * it, start.y + ((destination?.y ?: tip.y) - start.y) * it) }
+        spring.at(now).let { wide = 1 - dent.x * (1 - it); tall = 1 - dent.y * (1 - it) }
+        if (ringAlpha > 0f) pulse.at(now).let { ringScale = .75f + .25f * it; ringAlpha = 1 - it }
+        angle = if (rocking) idle.angle(now - rockingSince) else 0f
+        if (show() || trip.on || spring.on || pulse.on || rocking) go()
+    }
+
+    private val round = (62 * d).toInt()
+    private fun paint(cursor: Boolean, touch: Boolean) {
+        val n = side + 2 * rim
+        if (cursor) body.draw(n, listOf(style, flippedX, flippedY, angle)) {
+            it.scale(if (flippedX) -1f else 1f, if (flippedY) -1f else 1f, n / 2f, n / 2f)
+            it.rotate(angle, rim + tipX, rim + tipY)
+            it.drawBitmap(style.picture(context, side, rim), 0f, 0f, plain)
+        }
+        if (touch) halo.draw(round, listOf(style.press, style.mark)) { drawRing(it, round / 2f, round / 2f, 1f, 1f) }
+    }
+
+    /** The first drawing of all takes a while. Do it when there is nothing else to do, not under the first touch. */
+    private fun prepare() {
+        if (moved != null) android.os.Looper.myQueue().addIdleHandler { if (isAttachedToWindow && available) paint(true, true); false }
+    }
+
+    /** @return whether it has to be tried again. */
+    private fun show(): Boolean {
+        if (moved == null) { invalidate(); return false }
+        if (!isAttachedToWindow || width == 0) return false
+        val change = SurfaceControl.Transaction()
+        val n = side + 2 * rim
+        paint(seen, ringAlpha > 0f)
+        val inX = if (flippedX) n - rim - tipX else rim + tipX
+        val inY = if (flippedY) n - rim - tipY else rim + tipY
+        val ready = body.place(change, this, tip.x - inX * wide, tip.y - inY * tall, wide, tall, if (seen) 1f else 0f) and
+            halo.place(change, this, ring.x - round / 2f * ringScale, ring.y - round / 2f * ringScale, ringScale, ringScale, ringAlpha)
+        moved(change)
+        change.apply()
+        return !ready
     }
 
     // The user can change the cursor while it is on the screen.
-    private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> restyle(CursorStyle.of(context)) }
+    private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> restyle(look()) }
     fun restyle(next: CursorStyle) {
         if (next == style) return
         style = next
-        dress()
-        destination?.let { cursor.translationX = it.x - cursor.pivotX; cursor.translationY = it.y - cursor.pivotY }
+        destination?.let { if (width > 0) face(it) }
+        go()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         CursorStyle.store(context).registerOnSharedPreferenceChangeListener(changed)
-        restyle(CursorStyle.of(context))
+        restyle(look())
+        go()
+    }
+
+    override fun onDetachedFromWindow() {
+        CursorStyle.store(context).unregisterOnSharedPreferenceChangeListener(changed)
+        stopIdle()
+        body.close()
+        halo.close()
+        super.onDetachedFromWindow()
     }
 
     /** The cursor rocks until the session is open. */
@@ -97,82 +255,92 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     fun targetChanged(available: Boolean) {
+        if (available && !this.available) prepare()
         this.available = available
-        pulse.animate().cancel()
-        pulse.alpha = 0f
-        if (available || connecting) {
-            showIfReady()
-        } else {
-            cursor.animate().cancel()
-            cursor.alpha = 0f
-            stopIdle()
-        }
+        ringAlpha = 0f
+        pulse.stop()
+        if (available || connecting) showIfReady() else { stopIdle(); vanish() }
     }
 
     private fun stopIdle() {
-        rocking.cancel()
-        cursor.rotation = 0f
+        rockingSince = 0
+        angle = 0f
         idle.reset()
     }
 
-    override fun onDetachedFromWindow() {
-        CursorStyle.store(context).unregisterOnSharedPreferenceChangeListener(changed)
-        stopIdle()
-        super.onDetachedFromWindow()
+    private fun vanish() {
+        trip.stop()
+        spring.stop()
+        seen = false
+        // At once. Whatever is under it may be what the model wants to read next.
+        show()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (oldw > 0 && oldh > 0) {
-            cursor.animate().cancel()
-            cursor.alpha = 0f
-            destination = null
-        }
+        if (oldw > 0 && oldh > 0) { vanish(); destination = null }
         showIfReady()
     }
 
     private fun showIfReady() {
         if ((!available && !connecting) || width == 0 || height == 0) return
         // Show connection status before Home is ready without enabling input.
-        if (cursor.alpha == 0f) {
+        if (!seen && !second) {
             val last = destination
             // Park Joy just left of center, with the eyes one-third down the screen.
-            val startX = width * .38f - cursor.measuredWidth / 2f + cursor.pivotX
-            val startY = height / 3f - EYES*side + cursor.pivotY
-            move(last?.x ?: startX, last?.y ?: startY, false, 0)
+            move(last?.x ?: (width * .38f - side / 2f + tipX), last?.y ?: (height / 3f - EYES * side + tipY), false, 0)
             stepAside()
         }
-        if (!isAttachedToWindow) return
         // Only the wait for a connection moves by itself. Later, a still screen must stay still.
-        if (connecting && !rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
-        else if (!connecting && rocking.isStarted) stopIdle()
+        if (connecting && !rocking && ValueAnimator.areAnimatorsEnabled()) { rockingSince = SystemClock.uptimeMillis(); go() }
+        else if (!connecting && rocking) { stopIdle(); go() }
     }
 
     // The pointer steps aside once nothing has happened for a while, so the model can read under it.
     // At once: every step of a fade is one more picture to send, and holds up a touch that comes just then.
-    private val rest = Runnable { if (!connecting) { cursor.animate().cancel(); cursor.alpha = 0f } }
+    private val rest = Runnable { if (!connecting) vanish() }
     private fun stepAside() {
         removeCallbacks(rest)
         postDelayed(rest, REST_MS)
     }
 
+    /** It has a new look. Let the user see it where it is. */
+    fun present() {
+        if (!available || width == 0) return
+        restyle(look())
+        val at = destination
+        if (at == null) { if (!second) showIfReady() } else point(at.x, at.y)
+        dent.set(.4f, .4f)
+        spring.start(PRESS_MS)
+        go()
+    }
+
+    /** It would lie on words. The next move brings it back. */
+    fun hide() {
+        removeCallbacks(rest)
+        destination?.let { tip.set(it); start.set(it) }
+        vanish()
+    }
+
+    /** The space the cursor takes, or will once it has arrived. Null while it is hidden. */
+    val spot get() = if (seen) destination?.let(::reach) else null
+
     /** The parts of the screen this view covers now. */
     fun boxes() = buildList {
-        if (cursor.alpha > 0f && cursor.width > 0) {
-            val l = cursor.translationX + if (cursor.scaleX < 0) -(cursor.width - 2*cursor.pivotX) else 0f
-            val t = cursor.translationY + if (cursor.scaleY < 0) -(cursor.height - 2*cursor.pivotY) else 0f
-            add(RectF(l - 2*d, t - 2*d, l + cursor.width + 3*d, t + cursor.height + 5*d))
+        if (seen) {
+            val l = tip.x - if (flippedX) side - tipX else tipX
+            val t = tip.y - if (flippedY) side - tipY else tipY
+            add(RectF(l - 2*d, t - 2*d, l + side + 3*d, t + side + 5*d))
         }
-        if (pulse.alpha > 0f) {
+        if (ringAlpha > 0f) {
             // Only the ring hides anything. What was pressed can be seen inside it.
-            val x = pulse.translationX + pulse.width / 2f
-            val y = pulse.translationY + pulse.height / 2f
+            val (x, y) = ring.x to ring.y
             if (style.press == CursorStyle.Press.DOT) {
-                val r = (DOT + 2) * d * pulse.scaleX
+                val r = (DOT + 2) * d * ringScale
                 add(RectF(x - r, y - r, x + r, y + r))
             } else for (i in 0 until 20) {
                 val turn = i * PI.toFloat() / 10
-                val at = PointF(x + cos(turn) * 27*d * pulse.scaleX, y + sin(turn) * 27*d * pulse.scaleY)
+                val at = PointF(x + cos(turn) * RING*d * ringScale, y + sin(turn) * RING*d * ringScale)
                 add(RectF(at.x - 5*d, at.y - 5*d, at.x + 5*d, at.y + 5*d))
             }
         }
@@ -181,7 +349,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
         if (!available) return
         stepAside()
-        if (cursor.alpha < 1f && destination != null) { cursor.animate().cancel(); cursor.alpha = 1f }
+        if (destination != null) seen = true
         move(x, y, press, travelMs)
     }
 
@@ -189,73 +357,60 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     fun trace(x: Float, y: Float) {
         if (!available || width == 0) return
         stepAside()
-        cursor.animate().cancel()
+        trip.stop()
         destination = PointF(x, y)
-        turn(x, y)
-        cursor.translationX = x - cursor.pivotX
-        cursor.translationY = y - cursor.pivotY
-        cursor.alpha = 1f
+        face(PointF(x, y))
+        tip.set(x, y)
+        seen = true
+        go()
     }
 
     /** The space the cursor takes when it points at a place. */
     fun reach(at: PointF): InkMarks.Box {
         fun span(at: Float, pivot: Float, flipped: Boolean) = if (flipped) at + pivot - side to at + pivot else at - pivot to at - pivot + side
-        val (l, r) = span(at.x, cursor.pivotX, at.x + side - cursor.pivotX > width)
-        val (t, b) = span(at.y, cursor.pivotY, at.y + side - cursor.pivotY > height)
+        val (l, r) = span(at.x, tipX, at.x + side - tipX > width)
+        val (t, b) = span(at.y, tipY, at.y + side - tipY > height)
         return InkMarks.Box(l.toInt(), t.toInt(), r.toInt(), b.toInt())
     }
 
-    private fun turn(x: Float, y: Float) {
-        cursor.scaleX = if (x + side - cursor.pivotX > width) -1f else 1f
-        cursor.scaleY = if (y + side - cursor.pivotY > height) -1f else 1f
+    private fun face(at: PointF) {
+        flippedX = at.x + side - tipX > width
+        flippedY = at.y + side - tipY > height
     }
 
     private fun move(x: Float, y: Float, press: Boolean, travelMs: Long) {
-        val moved = destination?.equals(x, y) != true
-        if (moved) destination = PointF(x, y)
+        val new = destination?.equals(x, y) != true
+        if (new) destination = PointF(x, y)
         if (width == 0 || height == 0) return
-        if (rocking.isStarted && (moved || press)) {
-            idle.move(rocking.currentPlayTime, if (press) maxOf(travelMs, PRESS_MS) else travelMs)
-        }
-        val left = x - cursor.pivotX
-        val top = y - cursor.pivotY
-        val sx = if (x + side - cursor.pivotX > width) -1f else 1f
-        val sy = if (y + side - cursor.pivotY > height) -1f else 1f
-        // A move and its click often arrive before the same display frame. Scale independently
+        if (rocking && (new || press))
+            idle.move(SystemClock.uptimeMillis() - rockingSince, if (press) maxOf(travelMs, PRESS_MS) else travelMs)
+        // A move and its click often arrive before the same display frame. The press has a course of its own,
         // so the click never cancels the trip to the point or delays the injected gesture.
-        if (moved || cursor.alpha == 0f) {
-            cursor.animate().cancel()
-            cursor.scaleX = sx
-            cursor.scaleY = sy
-            if (cursor.alpha == 0f) {
-                cursor.translationX = left
-                cursor.translationY = top
-                cursor.alpha = 1f
-            } else {
-                cursor.animate().translationX(left).translationY(top)
-                    .setDuration(travelMs).setInterpolator(glide).start()
+        if (new || !seen) {
+            face(PointF(x, y))
+            start.set(tip)
+            if (seen) trip.start(travelMs) else trip.stop()
+            if (!trip.on) { start.set(x, y); tip.set(x, y) }
+            seen = true
+        }
+        if (press) {
+            if (style.press != CursorStyle.Press.NONE) {
+                ring.set(x, y)
+                // Start around the target, not on it.
+                ringScale = .75f
+                ringAlpha = 1f
+                pulse.start(220)
             }
+            dent.set(.18f, .26f)
+            spring.start(PRESS_MS)
         }
-        if (!press) return
-        pulse.animate().cancel()
-        if (style.press != CursorStyle.Press.NONE) {
-            pulse.translationX = x - 31*d
-            pulse.translationY = y - 31*d
-            pulse.alpha = 1f
-            // Start around the target, not on it.
-            pulse.scaleX = .75f
-            pulse.scaleY = .75f
-            pulse.animate().scaleX(1f).scaleY(1f).alpha(0f).setDuration(220).start()
-        }
-        cursor.scaleX = sx * .82f
-        cursor.scaleY = sy * .74f
-        cursor.animate().scaleX(sx).scaleY(sy).setDuration(PRESS_MS)
-            .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
+        go()
     }
 
     private companion object {
         const val PRESS_MS = 190L
         const val REST_MS = 1_600L
+        const val RING = 27f
         const val DOT = 13f
         const val EYES = 17f / 44f
     }

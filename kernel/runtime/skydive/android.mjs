@@ -1,7 +1,7 @@
 // Android end of a live computer-use session. The transport owns delivery and may
 // request one frame while executing a command. Never replay an input.
-import {InvalidCommand, commandEvents, desktopCommand, desktopInk, editorKey} from './commands.mjs';
-import {harmless, phoneKey, phonePause, phoneQuestion, phoneScroll, phoneWords} from './phone.mjs';
+import {InvalidCommand, axis, commandEvents, desktopCommand, desktopInk, editorKey} from './commands.mjs';
+import {harmless, phoneCursor, phoneKey, phonePause, phoneQuestion, phoneScroll, phoneWords} from './phone.mjs';
 import timers from 'node:timers/promises';
 import timing from './timing.json' with {type:'json'};
 
@@ -71,8 +71,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
-  let stopped, reading = false, acting = false, asked = false, cursor, frame, stream_id, showCursor, foreground, wheel;
-  let drag, edit, sleeping, modifierTimer, modifiers = [];
+  let stopped, reading = false, asked = 0, cursor, pressed, ahead, frame, stream_id, showCursor, foreground, wheel;
+  const acting = new Set(), sleeping = new Set(); // One for each half of a split screen.
+  let drag, edit, modifierTimer, modifiers = [];
   let liveVoice = false, ink = false;
   // The phone can compare a command with the picture it was based on. Then a
   // batch can go on after its own input, and the phone refuses what no longer fits.
@@ -90,9 +91,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     modifierTimer = undefined;
     modifiers = [];
   }
+  function wake() { for (const nap of sleeping) nap.abort(); }
   function stop(completed = false) {
     releaseModifiers();
-    sleeping?.abort();
+    wake();
     endDrag();
     return stopped ??= Promise.resolve().then(() => stream_id
       ? rpc('skydive_stop', {stream_id, ...(completed && retainDisplay && {retain_display:true})}) : undefined);
@@ -158,7 +160,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // can reuse the same device buffer but must retire the previous ID.
       const id = video ? frame_id : Math.max(frame_id, (frame?.frame_id ?? -1) + 1);
       if (!Number.isSafeInteger(id)) throw Error('Frame sequence exhausted');
-      frame = {frame_id:id, deviceFrame:frame_id, width, height, input_window:image.input_window};
+      frame = {frame_id:id, deviceFrame:frame_id, width, height, input_window:image.input_window, panes:image.panes};
       // Advance the device reader even across a lost link, without making
       // an unsent picture addressable by a command.
       if (publish && !publish()) return {unchanged:true};
@@ -186,9 +188,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     } catch (error) { return fail(error); }
     finally { reading = false; }
   }
-  async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
+  async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, half, placed, key, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
     active();
-    if (acting) throw Error('A command is already pending');
+    if (acting.has(half)) throw Error('A command is already pending');
     const picture = capture === undefined ? frame : tapPicture ?? pictures.get(capture) ??
       (edit?.stamp === capture ? edit.picture : undefined);
     if (!picture || (capture === undefined && picture.frame_id !== frame_id)) throw Error('Stale picture');
@@ -208,7 +210,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     }
     const started = events.revision;
     sequence = command_id;
-    acting = true;
+    acting.add(half);
     try {
       if (op.method || (showCursor && op.cursor)) {
         const params = {...(op.method ? op.params : op.cursor), stream_id};
@@ -216,6 +218,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
           params.picture = capture;
           if (tapPicture) params.again = true;
           if (twice) params.twice = true;
+          // As on a desktop, keys go to where the last press was, not to where the pointer is.
+          const last = placed ? key : pressed;
+          if (picture.panes && last && params.x === undefined) { params.px = last.x; params.py = last.y; }
         }
         if (foreground && op.method === 'drag' && (phase || command.startsWith('drag '))) params.pointer_drag = true;
         if (picture.input_window !== undefined) params.input_window = picture.input_window;
@@ -227,17 +232,17 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
           if (edit.replacement === 'deleted' && (typedText !== undefined || params.key === 'ctrl+v'))
             params.after_delete = true;
         }
-        asked = true;
-        const accepted = await rpc(op.method ?? 'skydive_cursor', params).finally(() => { asked = false; });
+        asked++;
+        const accepted = await rpc(op.method ?? 'skydive_cursor', params).finally(() => { asked--; });
         // Nothing to do with an old picture. The phone has no such key, or the
         // field did not take the text. What follows would build on it.
         if (accepted === 'failed') {
-          events.interrupt();
+          drop(half);
           return {type:'command_result', command_id, frame_id, invalid:true};
         }
         if (accepted === false) {
           if (!checks) pictures.clear();
-          events.interrupt();
+          drop(half);
           return {type:'command_result', command_id, frame_id, interrupted:true};
         }
       }
@@ -249,10 +254,45 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // UP itself can open a different window before its receipt arrives.
       // Never restore a retired cursor, but report a delivered release once.
       if (started !== events.revision && phase && phase !== 'up') return {interrupted:true};
-      if (started === events.revision) cursor = op.cursor ?? origin;
+      if (started === events.revision && !placed) {
+        cursor = op.cursor ?? origin;
+        if (op.method === 'click' || phase === 'down') pressed = cursor;
+      }
       return {type:'command_result', command_id, frame_id, cursor};
     } catch (error) { return fail(error); }
-    finally { acting = false; }
+    finally { acting.delete(half); }
+  }
+  /** What did not work in one half of the screen says nothing about the other. */
+  function drop(half) { if (half === undefined) events.interrupt(); else events.lapse(half); }
+  /** Who does what on a split screen. The pointer is followed in the order the steps were sent, because
+   * the two halves do not get to them in that order. [fresh]: nothing is waiting before these. */
+  const beside = ({type, text}) => type === 'computer.label' ? typeof text === 'string' && !phoneWords(text).question
+    : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait'].includes(type);
+  function plan(ready, fresh) {
+    let at = fresh ? cursor : ahead?.at, key = fresh ? pressed : ahead?.key, held = fresh ? Boolean(drag || modifiers.length) : ahead?.held;
+    const steps = ready.map(({command, stamp}) => {
+      if (!command) return {};
+      const {type, x, y} = command;
+      try {
+        if (type === 'computer.move') at = {x:axis(x, at?.x), y:axis(y, at?.y)};
+        else if (type === 'computer.click' && (x != null || y != null)) at = {x:x?.absolute ?? x, y:y?.absolute ?? y};
+      } catch { return {}; } // It is refused when its turn comes.
+      if (['computer.click','computer.double_click','computer.drag'].includes(type)) key = at;
+      const place = at && {...at, key, placed:true};
+      if (type === 'computer.drag' || type === 'computer.hold') held = true;
+      const half = held || !at || !beside(command) ? -1
+        : pictures.get(stamp)?.panes?.findIndex(([l, t, r, b]) => at.x >= l && at.x < r && at.y >= t && at.y < b) ?? -1;
+      if (type === 'computer.release') held = false;
+      return {half:half < 0 ? undefined : half, place};
+    });
+    // Text goes to the field that was touched last. Nothing may be touched between the two.
+    ready.forEach(({command}, i) => {
+      if (!['computer.text','computer.press','computer.hotkey'].includes(command?.type)) return;
+      const touch = ready.findLastIndex((entry, n) => n < i && ['computer.click','computer.double_click'].includes(entry.command?.type));
+      if (touch >= 0) steps[touch].half = undefined;
+    });
+    const mine = ahead = {at, key, held}, {revision} = events;
+    return steps.some(step => step.half !== undefined) ? {steps, arrive:() => { if (revision === events.revision && !drag && mine.at) { cursor = mine.at; pressed = mine.key; } }} : undefined;
   }
   /** Words on their way to the user. */
   function say(raw) {
@@ -261,16 +301,17 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     return text.trim() ? text : raw;
   }
   async function pause(ms) {
-    sleeping = new AbortController();
-    const {signal} = sleeping;
+    const nap = new AbortController(), {signal} = nap;
+    sleeping.add(nap);
     try { await timers.setTimeout(ms, undefined, {signal}); }
     catch (error) { if (!signal.aborted) throw error; }
-    finally { sleeping = undefined; }
+    finally { sleeping.delete(nap); }
     return !signal.aborted;
   }
   // Desktop commands on a phone that checks them. Every branch is one RPC.
   async function phone(body, source) {
-    const {type} = body;
+    const {type} = body, {half, placed} = source;
+    const pointer = placed ? {x:source.x, y:source.y} : cursor;
     if (type === 'computer.confirm') {
       // Only a finger on the screen can say yes. No answer, a cancel and the end of the call are all a no.
       confirming = true;
@@ -279,9 +320,11 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       if (!allowed) events.interrupt();
       return allowed ? {} : {invalid:true, code:'execution_failed'};
     }
+    const look = ['computer.label', 'computer.ink'].includes(type) && phoneCursor(body.text);
+    if (look) return await rpc('skydive_restyle', {stream_id, text:look}) === true ? {} : {invalid:true};
     const stamp = source.input_video_capture_ntp_ms ?? (harmless(type) ? lastStamp : undefined);
     if (!pictures.has(stamp)) {
-      events.interrupt();
+      drop(half);
       return {interrupted:true};
     }
     const keyboard = drag ? undefined : phoneKey(body, modifiers);
@@ -312,7 +355,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     }
     edit = undefined;
     if (type === 'computer.drag' || (type === 'computer.hold' && body.button)) {
-      if (!cursor || drag || (body.button ?? 'left') !== 'left') throw new InvalidCommand('Invalid drag start');
+      if (!pointer || drag || (body.button ?? 'left') !== 'left') throw new InvalidCommand('Invalid drag start');
       const timer = setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
       drag = {gesture_id:source.command_id, input_window:pictures.get(stamp).input_window, stamp, timer};
       return execute(source, undefined, 'down');
@@ -340,7 +383,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     }
     if (type === 'computer.label') {
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 8192) return {invalid:true};
-      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:say(body.text), question:questionAt > -Infinity}) !== true};
+      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:say(body.text), question:questionAt > -Infinity,
+        ...(pictures.get(stamp).panes && pointer && {px:pointer.x, py:pointer.y})}) !== true};
     }
     const picture = pictures.get(stamp);
     if (type === 'computer.click' && (body.x != null || body.y != null)) {
@@ -349,14 +393,16 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       source = {...source, x:x?.absolute ?? x, y:y?.absolute ?? y};
       body = rest;
     }
-    const result = await execute({...desktopCommand(body, cursor, picture), ...source}, undefined, drag ? 'move' : undefined);
+    const decoded = placed && type === 'computer.move' ? {command:`move ${source.x},${source.y}`} : desktopCommand(body, pointer, picture);
+    const result = await execute({...decoded, ...source}, undefined, drag ? 'move' : undefined);
     if (type === 'computer.click' && body.button === 'left' && !result.interrupted && !result.invalid)
-      result.tap = {picture, stamp, revision:events.revision, origin:cursor, at:Date.now()};
+      result.tap = {picture, stamp, revision:events.revision, origin:pointer, at:Date.now()};
     return result;
   }
-  async function dispatch(body, command_id, input_video_capture_ntp_ms, tap) {
+  async function dispatch(body, command_id, input_video_capture_ntp_ms, tap, place) {
     if (stopped) return {interrupted:true};
-    const source = {command_id, input_video_capture_ntp_ms};
+    const source = {command_id, input_video_capture_ntp_ms, ...place};
+    const pointer = place?.placed ? {x:place.x, y:place.y} : cursor;
     // Relative sleep never changes the active picture or extends the hold
     // watchdog. Stop, steering and window changes abort the wait immediately.
     if (checks && (body.type === 'computer.sleep' || body.type === 'computer.wait')) {
@@ -383,14 +429,14 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     const left = foreground && body.type === 'computer.click' && body.button === 'left';
     if (left && tap?.stamp === input_video_capture_ntp_ms &&
         !(checks && Date.now() - tap.at > timing.input.doubleTapLimitMs)) {
-      const decoded = desktopCommand(body, cursor, frame);
+      const decoded = desktopCommand(body, pointer, frame);
       const age = Date.now() - tap.at;
       if (age < 0 || age > timing.input.doubleTapLimitMs) return {interrupted:true};
       const remaining = timing.input.doubleTapGapMs - age;
       if (remaining > 0 && !await pause(remaining)) return {interrupted:true};
       const elapsed = Date.now() - tap.at;
       if (elapsed < 0 || elapsed > timing.input.doubleTapLimitMs || tap.revision !== events.revision ||
-          (!checks && tap.picture.input_window !== frame.input_window) || tap.origin !== cursor || stopped)
+          (!checks && tap.picture.input_window !== frame.input_window) || tap.origin.x !== pointer?.x || tap.origin.y !== pointer?.y || stopped)
         return {interrupted:true};
       return execute({...decoded, ...source}, undefined, undefined, tap.picture);
     }
@@ -516,7 +562,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         inputEpoch++;
       }
       console.error('Skydive rejected command:', kind, reason);
-      if (!checks || !harmless(type)) events.interrupt();
+      if (!checks || !harmless(type)) drop(args[4]?.half);
       return {invalid:true};
     }
   }, stop, cleanVoiceStop => {
@@ -527,12 +573,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       inputEpoch++;
     }
     releaseModifiers();
-    sleeping?.abort();
+    wake();
     edit = undefined;
     // Home keeps the pointer visible between voice turns. Retain only its
     // settled position. A new input window still resets it before use.
-    if (checks ? drag : !cleanVoiceStop || !showCursor || acting || drag || !Number.isSafeInteger(frame?.input_window))
-      cursor = undefined;
+    if (checks ? drag : !cleanVoiceStop || !showCursor || acting.size || drag || !Number.isSafeInteger(frame?.input_window))
+      cursor = pressed = undefined;
     if (drag) {
       const {gesture_id, input_window} = drag;
       endDrag();
@@ -551,6 +597,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     resample = true;
   } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
     note,
+    plan,
     blocked:() => { void rpc('skydive_blocked', {stream_id}).catch(() => {}); },
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
@@ -566,7 +613,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (forgetPictures) pictures.clear();
     events.interrupt();
     // The user moved something, or the picture has a new shape. The old place means nothing now.
-    if (forgetPictures && checks) cursor = undefined;
+    if (forgetPictures && checks) cursor = pressed = undefined;
   }
   // Service status is display-only. Use the last eligible picture unless
   // the update names one, and let Android recheck the focused window.

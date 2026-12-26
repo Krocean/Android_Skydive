@@ -194,7 +194,7 @@ class SetupTest {
                 assertTrue(a.button("Sign in with ChatGPT").isShown)
             }
             scenario.awaitText("I'm powered by ChatGPT")
-            scenario.awaitText("While in use, Joyride shares microphone and screen input with ChatGPT.")
+            scenario.awaitText("While in use, Autofriend shares microphone and screen input with ChatGPT.")
             scenario.awaitText("Sign in with ChatGPT")
             scenario.onActivity { a ->
                 val signIn = a.controls().filterIsInstance<SetupView>().single()
@@ -249,7 +249,7 @@ class SetupTest {
                 assertEquals(1, a.controls().filterIsInstance<Button>().count())
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
-                assertEquals("Start Joyride with voice", start.contentDescription)
+                assertEquals("Start Autofriend with voice", start.contentDescription)
                 start.performClick()
                 assertTrue(a.button("Enable app access").isEnabled)
                 a.button("Skip for now").performClick()
@@ -358,7 +358,16 @@ class SetupTest {
         assertFalse(StartWidget.takeOffer(context, setup))
     }
 
-    @Test fun theAssistantKeyOpensJoyrideAndAsksForNothingElse() {
+    /** The model must not press the app's own tile or notification. They are known by this name. */
+    @Test fun theTileAndTheNotificationCarryTheNameTheyAreKnownBy() {
+        for (tag in listOf("en", "ko")) {
+            val words = context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocale(Locale.forLanguageTag(tag)) })
+            val name = words.getString(R.string.brand)
+            for (id in listOf(R.string.app_name, R.string.session_active)) assertTrue("$tag: ${words.getString(id)}", name in words.getString(id))
+        }
+    }
+
+    @Test fun theAssistantKeyOpensTheAppAndAsksForNothingElse() {
         val query = Intent(Intent.ACTION_ASSIST).setPackage(context.packageName)
         val key = context.packageManager.queryIntentActivities(query, 0).single().activityInfo
         assertEquals("${context.packageName}.AssistStart", key.name)
@@ -388,7 +397,7 @@ class SetupTest {
             val widget = idle.apply(context, FrameLayout(context))
             fun checkIdle() {
                 assertEquals(View.VISIBLE, widget.visibility)
-                assertEquals("Start Joyride", widget.contentDescription)
+                assertEquals("Start Autofriend", widget.contentDescription)
                 assertTrue(widget.hasOnClickListeners())
             }
             checkIdle()

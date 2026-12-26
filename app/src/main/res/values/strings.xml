@@ -1,16 +1,16 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <string name="app_name" translatable="false">Joyride</string>
+    <string name="app_name" translatable="false">Autofriend</string>
     <string name="skydive_access_title">Skydive isn\'t available on your account</string>
     <string name="skydive_access_detail">Skydive is available with ChatGPT Pro in supported regions outside the EU, Switzerland and the UK. <a href="https://openai.com/index/meet-skydive/">Learn&#160;more</a></string>
     <string name="switch_account">Switch account or workspace</string>
-    <string name="controls_name">Joyride Controls</string>
-    <string name="controls_wait">Connecting to Joyride Controls…</string>
-    <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
-    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
+    <string name="controls_name">Autofriend Controls</string>
+    <string name="controls_wait">Connecting to Autofriend Controls…</string>
+    <string name="controls_timeout">Autofriend Controls didn’t connect. Tap Start to try again.</string>
+    <string name="controls_hint">Tap %1$s.\nBlocked? Return to Autofriend.</string>
     <string name="home_credit">Based on Joyride by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
-    <string name="widget_name">Start Joyride</string>
+    <string name="widget_name">Start Autofriend</string>
     <string name="widget_description">Start a voice session with Joy.</string>
     <string name="add_widget">Add Widget to Home</string>
     <string name="assist_key">Start with the side key</string>
@@ -20,9 +20,9 @@
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
-    <string name="tile_already_added">Joyride is already in Quick Settings.</string>
-    <string name="manual_tile">Open Quick Settings, tap Edit, and add Joyride.</string>
-    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Joyride → Start Joyride.</string>
+    <string name="tile_already_added">Autofriend is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Autofriend.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Autofriend → Start Autofriend.</string>
     <!-- The animation paints each dot independently. -->
     <string name="connecting" tools:ignore="TypographyEllipsis">Connecting...</string>
     <string name="listening">Listening</string>
@@ -31,26 +31,26 @@
     <string name="microphone_muted">Microphone muted</string>
     <string name="connecting_muted">Connecting with microphone muted…</string>
     <string name="working">Working</string>
-    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Tap the state at the top of the screen to stop.</string>
+    <string name="access">During a session, Autofriend reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Tap the state at the top of the screen to stop.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
-    <string name="sharing_notice">While in use, Joyride shares microphone and screen input with ChatGPT.</string>
+    <string name="sharing_notice">While in use, Autofriend shares microphone and screen input with ChatGPT.</string>
     <string name="enable_controls">Turn on %1$s to let Joy use any apps you have installed.</string>
-    <string name="access_help_title">Did Android block Joyride?</string>
+    <string name="access_help_title">Did Android block Autofriend?</string>
     <string name="access_help">In App info, tap ⋮ and choose\n<b>Allow restricted settings</b>.</string>
     <string name="open_app_info">Open App info</string>
     <string name="retry_title">Back to Accessibility</string>
     <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start Joyride with voice</string>
-    <string name="sign_about">Joyride: %1$s</string>
-    <string name="stop_session">Stop Joyride</string>
-    <string name="session_active">Joyride is active</string>
+    <string name="start_voice">Start Autofriend with voice</string>
+    <string name="sign_about">Autofriend: %1$s</string>
+    <string name="stop_session">Stop Autofriend</string>
+    <string name="session_active">Autofriend is active</string>
     <string name="sign_in_channel">Sign-in</string>
     <string name="signing_in">Signing in to ChatGPT…</string>
-    <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
-    <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
+    <string name="return_to_finish">Return to Autofriend to finish signing in. You can close this tab.</string>
+    <string name="login_cancelled">Sign-in didn’t complete. Return to Autofriend to try again.</string>
     <string name="pill_timeout">30 minutes are up. Start again to go on.</string>
     <string name="session_note">Touch the screen to stop what it is doing. Speak and it goes on.</string>
     <string name="state_connecting">Connecting</string>
@@ -75,17 +75,17 @@
     <string name="end_video">The screen couldn’t be sent. Start again.</string>
     <string name="end_microphone">The microphone didn’t change. See if another app is using it and start again.</string>
     <string name="end_closed">ChatGPT closed the connection. Start again to go on.</string>
-    <string name="end_idle">Nothing happened for 3 minutes, so Joyride turned the microphone and screen sharing off.</string>
+    <string name="end_idle">Nothing happened for 3 minutes, so Autofriend turned the microphone and screen sharing off.</string>
     <string name="state_asking">Needs your OK</string>
     <string name="step_blocked">OpenAI’s safety check stopped this step. You can ask for something else.</string>
-    <string name="ask_title">Joyride asks before it goes on</string>
+    <string name="ask_title">Autofriend asks before it goes on</string>
     <string name="ask_unnamed">Take the next step on this screen?</string>
     <string name="ask_yes">Allow</string>
     <string name="ask_no">No</string>
     <string name="end_failed">ChatGPT ended the session. Start again.</string>
     <string name="end_server">ChatGPT isn’t accepting sessions now. Try again in a moment.</string>
     <string name="end_limit">You’ve used your Skydive limit. Start again once it resets.</string>
-    <string name="end_sign_in">You are signed out. In Joyride, open Settings and choose Switch account or workspace.</string>
+    <string name="end_sign_in">You are signed out. In Autofriend, open Settings and choose Switch account or workspace.</string>
     <string name="depth">Thinking</string>
     <string name="depth_quick">Quick</string>
     <string name="depth_quick_detail">For short, simple requests</string>
@@ -117,14 +117,14 @@
     <string name="error_timeout">Sign-in timed out. Try again.</string>
     <string name="error_exchange">OpenAI couldn’t complete sign-in. Try again in a moment.</string>
     <string name="error_browser">Sign-in didn’t finish. Check your browser and try again.</string>
-    <string name="hold_app">Touch and hold Joyride, then tap App info.</string>
+    <string name="hold_app">Touch and hold Autofriend, then tap App info.</string>
     <string name="open_settings">Open Accessibility in Android Settings.</string>
     <string name="need_microphone">Allow microphone access to start a voice session.</string>
     <string name="microphone_blocked">The microphone is blocked</string>
     <string name="microphone_blocked_note">In App info, open Permissions → Microphone and choose Allow only while using the app. Then start again.</string>
     <string name="intro_fast">really, really fast.</string>
 
-    <string name="brand">Joyride</string>
+    <string name="brand">Autofriend</string>
     <string name="say_this">Try saying</string>
     <string name="settings">Settings</string>
     <string name="settings_start">Start and stop faster</string>

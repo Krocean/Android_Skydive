@@ -141,6 +141,9 @@ export function phoneWords(raw) {
   return {text, question:mark?.[1].toLowerCase() === 'help' || /[?\uff1f]\s*$/.test(text)};
 }
 
+/** A wish for another cursor, written like a label. It is for the phone, not for the user to read. */
+export const phoneCursor = raw => /^\s*\[cursor\]\s*(.+)/is.exec(typeof raw === 'string' ? raw : '')?.[1].trim().slice(0, 200);
+
 /** What the service asks the user to allow, on one line. Nobody has written down which field holds it. */
 export function phoneQuestion(body) {
   const parts = [];

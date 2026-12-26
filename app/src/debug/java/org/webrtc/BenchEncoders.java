@@ -7,7 +7,51 @@ import android.media.MediaCodecList;
 public final class BenchEncoders {
     private BenchEncoders() {}
 
-    public static VideoEncoderFactory create(EglBase.Context context) {
+    /** @param part encode a copy of 1/part the width and height. A phone has hardware for this work. Here the
+     * processor does it, and everything else would have to wait: what is measured then is the encoder. */
+    public static VideoEncoderFactory create(EglBase.Context context, int part) {
+        VideoEncoderFactory whole = create(context);
+        if (part < 2) return whole;
+        return new VideoEncoderFactory() {
+            @Override public VideoEncoder createEncoder(VideoCodecInfo codec) { return new Small(whole.createEncoder(codec), part); }
+            @Override public VideoCodecInfo[] getSupportedCodecs() { return whole.getSupportedCodecs(); }
+        };
+    }
+
+    private static final class Small implements VideoEncoder {
+        private final VideoEncoder inner;
+        private final int part;
+        private int width, height;
+        Small(VideoEncoder inner, int part) { this.inner = inner; this.part = part; }
+        private int cut(int side) { return side / part / 2 * 2; }
+
+        @Override public VideoCodecStatus initEncode(Settings all, Callback callback) {
+            width = all.width;
+            height = all.height;
+            return inner.initEncode(new Settings(all.numberOfCores, cut(width), cut(height), all.startBitrate, all.maxFramerate,
+                all.numberOfSimulcastStreams, all.automaticResizeOn, all.capabilities), (image, info) -> {
+                    image.retain();
+                    EncodedImage named = EncodedImage.builder().setBuffer(image.buffer, image::release).setEncodedWidth(width).setEncodedHeight(height)
+                        .setCaptureTimeNs(image.captureTimeNs).setRotation(image.rotation).setFrameType(image.frameType).setQp(image.qp).createEncodedImage();
+                    callback.onEncodedFrame(named, info);
+                    named.release();
+                });
+        }
+        @Override public VideoCodecStatus encode(VideoFrame frame, EncodeInfo info) {
+            VideoFrame.Buffer from = frame.getBuffer();
+            VideoFrame small = new VideoFrame(from.cropAndScale(0, 0, from.getWidth(), from.getHeight(), cut(width), cut(height)),
+                frame.getRotation(), frame.getTimestampNs());
+            try { return inner.encode(small, info); } finally { small.release(); }
+        }
+        @Override public VideoCodecStatus release() { return inner.release(); }
+        @Override public VideoCodecStatus setRateAllocation(BitrateAllocation bitrate, int fps) { return inner.setRateAllocation(bitrate, fps); }
+        @Override public VideoCodecStatus setRates(RateControlParameters rates) { return inner.setRates(rates); }
+        @Override public ScalingSettings getScalingSettings() { return inner.getScalingSettings(); }
+        @Override public String getImplementationName() { return inner.getImplementationName(); }
+        @Override public EncoderInfo getEncoderInfo() { return inner.getEncoderInfo(); }
+    }
+
+    private static VideoEncoderFactory create(EglBase.Context context) {
         VideoEncoderFactory hardware = new HardwareVideoEncoderFactory(context, false, false);
         for (VideoCodecInfo codec : hardware.getSupportedCodecs()) if (codec.name.equals("H264")) return hardware;
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {

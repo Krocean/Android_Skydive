@@ -103,6 +103,13 @@ class ShotsTest {
         assertEquals(Spot.CHANGED, s.compare(s[800]!!, 30, 60, 3))
     }
 
+    @Test fun aPageThatJumpedOnceIsNoVideo() {
+        // It jumped just before the model looked, and again just now.
+        val s = shots(*(0..20).map { it * 100L to grid(list(if (it in 7..17) 6 else 0)) }.toTypedArray())
+        assertEquals(Spot.SAME, shots(0L to grid(list(6)), 100L to grid(list(6))).let { it.compare(it[0]!!, 10, 50, 3) })
+        assertEquals(Spot.CHANGED, s.compare(s[1000]!!, 10, 50, 3))
+    }
+
     @Test fun aHighlightIsNoAnswerToATap() {
         fun lit(shade: Int) = list(0).also { for (y in 44..56) for (x in 30 until wide) it[y * wide + x] = shade.toByte() }
         val s = shots(0L to grid(list(0))).apply { touched() }
@@ -123,6 +130,55 @@ class ShotsTest {
     @Test fun aTurnedScreenNeverMatches() {
         val s = shots(0L to grid(list(0)), 1000L to Grid(high, wide, list(0)))
         assertEquals(Spot.CHANGED, s.compare(s[0]!!, 10, 50, 3))
+    }
+
+    // As large as on a phone. Every row has a short name on the left and the same button on the right.
+    private fun people(first: Int, down: Int = 0, cover: IntArray = IntArray(0), over: (Int, Int) -> Int? = { _, _ -> null }) =
+        Grid(120, 260, ByteArray(120 * 260) { i ->
+            val x = i % 120; val y = i / 120
+            val row = Math.floorDiv(y - 20 - down, 22); val into = Math.floorMod(y - 20 - down, 22)
+            (over(x, y) ?: when {
+                y < 20 + down || y >= 236 -> 240
+                x in 6..11 && into in 8..12 -> 60 + ((first + row) * 7961 + x * 104729 + into * 1299709).mod(180)
+                x in 96..112 && into in 6..15 -> if (into == 6 || into == 15 || x == 96 || x == 112) 150 else if (into in 9..12 && x in 100..108) 70 + x * into % 90 else 225
+                else -> 240
+            }).toByte()
+        }, cover)
+    private fun look(before: Grid, now: Grid, column: Int, row: Int): Spot {
+        val s = Shots().apply { for ((at, grid) in listOf(0L to before, 1000L to now)) Shot(at, 1, grid).let { captured(it); sent(at, it) } }
+        return s.compare(s[0]!!, column, row, 6)
+    }
+    private val button = 20 + 5 * 22 + 11 // The one in the sixth row.
+
+    @Test fun theSameButtonInAnotherRowIsAnotherButton() {
+        assertEquals(Spot.SAME, look(people(0), people(0), 104, button))
+        assertEquals("one row further", Spot.CHANGED, look(people(0), people(1), 104, button))
+        assertEquals("three rows back", Spot.CHANGED, look(people(3), people(0), 104, button))
+        val cursor = intArrayOf(102, button - 2, 118, button + 15)
+        assertEquals("with the cursor on it", Spot.CHANGED, look(people(0), people(1, cover = cursor), 104, button))
+        assertEquals("the cursor alone is nothing", Spot.SAME, look(people(0), people(0, cover = cursor), 104, button))
+    }
+
+    @Test fun aPlaceWithNothingOnItIsWhereTheThingsAroundItAre() {
+        // Between two rows, in the empty middle. A banner came in above.
+        val gap = 20 + 5 * 22
+        assertEquals(Spot.SAME, look(people(0), people(0), 60, gap))
+        assertEquals(Spot.CHANGED, look(people(0), people(0, down = 22), 60, gap))
+        assertEquals(Spot.CHANGED, look(people(0), people(0, down = 60), 60, gap))
+    }
+
+    @Test fun whatChangesAroundAPlaceMayStayThere() {
+        val row = 20 + 4 * 22
+        fun with(over: (Int, Int) -> Int?) = look(people(0), people(0, over = over), 104, button)
+        assertEquals("the row above was ticked", Spot.SAME, with { x, y -> if (x in 86..92 && y - row in 7..14 && (x + y) % 3 > 0) 40 else null })
+        assertEquals("a picture came in above", Spot.SAME, with { x, y -> if (y in button - 40..button - 9) (x * 31 + y * 17) % 200 else null })
+        assertEquals("a message below", Spot.SAME, with { x, y -> if (x in 10..110 && y in button + 9..button + 17) 50 else null })
+        assertEquals("a digit of a clock in the same row", Spot.SAME, with { x, y -> if (x in 40..41 && y in button - 2..button + 1) 60 else null })
+    }
+
+    @Test fun aBarThatStaysIsNotTheListThatMovesAboveIt() {
+        fun bar(x: Int, y: Int) = if (y < 236) null else if (x % 40 in 14..26 && y in 240..252) 40 + (x * 13 + y * 29) % 150 else 250
+        assertEquals(Spot.SAME, look(people(0, over = ::bar), people(0, down = 9, over = ::bar), 60, 246))
     }
 
     @Test fun oldPicturesAreForgotten() {

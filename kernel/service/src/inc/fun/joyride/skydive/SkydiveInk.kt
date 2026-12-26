@@ -109,6 +109,8 @@ internal class SkydiveInk @JvmOverloads constructor(
 
     /** Where the marks hide the app now, or will in a moment. */
     fun boxes(): List<RectF> = marks.items().flatMap { it.boxes }
+    /** Where there are words to read. */
+    fun words(): List<RectF> = marks.items().filter { it.tip == null }.flatMap { it.boxes }
 
     fun add(params: JSONObject, pictureWidth: Int, pictureHeight: Int): Boolean {
         if (width <= 0 || height <= safeTop || pictureWidth <= 0 || pictureHeight <= 0) return false

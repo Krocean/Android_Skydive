@@ -47,6 +47,8 @@ class SkydiveForeground : android.app.Service() {
         private const val POINT_MS = 24L
         private const val SAID_MS = 1_500L
         private const val TELL_MS = 400L
+        /** Without a field these move the page. */
+        private val SCROLLING = setOf("space", "up", "down", "home", "end", "ctrl+home", "ctrl+end")
         /** Keys that leave the app search for another place. */
         private val SYSTEM = setOf("spotlight", "launcher", "recents", "notifications", "quick_settings")
         private const val SEEN_MS = 150L
@@ -82,14 +84,27 @@ class SkydiveForeground : android.app.Service() {
     private var serial = 0L
 
     // The model's last input, on the same clock as the pictures.
-    private var inputAt = 0L
-    private var inputEnd = 0L
-    private var tapped: PointF? = null
+    private class Area(val part: Shots.Part) {
+        var inputAt = 0L
+        var inputEnd = 0L
+        var tapped: PointF? = null
+    }
+    private var whole = Area(Shots().whole)
+    /** On a split screen the two halves are worked in at the same time. Each waits only for its own app. */
+    private var halves = emptyList<Area>()
+    private val inputAt get() = whole.inputAt
+    private val inputEnd get() = whole.inputEnd
+    private val tapped get() = whole.tapped
+    private fun half(target: SkydiveWindows.Target?, at: PointF?): Area? {
+        val pane = target?.pane(at?.x ?: return null, at.y) ?: return null
+        return halves.getOrNull(target.panes.indexOf(pane))
+    }
     private var leaving: android.view.accessibility.AccessibilityNodeInfo? = null
     private var mayMoveFocus = false
     /** Whether the keyboard is known to be on the focused field. */
     private var keyboard = true
-    private var action: Job? = null
+    private val actions = HashSet<Job>()
+    private val acting get() = actions.any { it.isActive }
     private var spot: Spot? = null
     /** The model has copied something itself. Until then the clipboard is the user's own. */
     private var copied = false
@@ -154,6 +169,7 @@ class SkydiveForeground : android.app.Service() {
         main.postDelayed(watch, WATCH_MS)
         val next = SkydivePeer.take(this, task)
         shots = next.shots
+        whole = Area(shots.whole)
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"), ::interruptInput, object : SessionKeys {
@@ -163,6 +179,7 @@ class SkydiveForeground : android.app.Service() {
             })
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
                 .also { it.lost = { interruptInput() } }
+            controls!!.finder.opens(scope, places)
             MainActivity.update(getString(R.string.connecting))
             StartWidget.refresh(this)
             // The model starts from the screen the user was on, not from Home.
@@ -279,7 +296,19 @@ class SkydiveForeground : android.app.Service() {
 
     // Another app answers these questions on its own main thread, and may be busy.
     // Joyride's cursor and its messages must not wait for that.
+    private val places = SplitScreen(this, object : SplitScreen.Eyes {
+        override suspend fun apps() = withContext(eyes) { ax.apps() }
+        override suspend fun app() = withContext(eyes) { ax.app() }
+        override suspend fun widen(app: String, turn: Int): Boolean {
+            if (withContext(eyes) { ax.widen(app, turn) }) return true
+            // A bar that offers services nothing can still be pulled.
+            val (from, to) = (if (turn < 2) null else withContext(eyes) { ax.pull(app) }) ?: return false
+            return gesture?.pull(from, to) == true
+        }
+    })
     private val eyes = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "windows") }.asCoroutineDispatcher()
+    /** Asks about the place to press. On a split screen one app does not wait for the other. */
+    private val hands = java.util.concurrent.Executors.newFixedThreadPool(2) { Thread(it, "place") }.asCoroutineDispatcher()
     private var looking = false
     private var lookTwice = false
 
@@ -295,23 +324,35 @@ class SkydiveForeground : android.app.Service() {
     }
 
     private var known = -1L
+    /** A look on its way, and the last report it can know of. */
+    private class Look(val news: Long) { val over = CompletableDeferred<Unit>() }
+    private var under: Look? = null
     private suspend fun look() {
-        val news = ax.news
+        val mine = Look(ax.news)
         val before = blinded
-        val got = withContext(eyes) {
-            val target = runCatching { ax.target() }.getOrNull()
-            Sight(target, ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds, target != null || ax.awake)
+        under = mine
+        try {
+            val got = withContext(eyes) {
+                val target = runCatching { ax.target() }.getOrNull()
+                Sight(target, ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds, target != null || ax.awake)
+            }
+            saw(if (before == blinded) got else got.copy(target = null))
+            known = mine.news
+        } finally {
+            if (under === mine) under = null
+            mine.over.complete(Unit)
         }
-        saw(if (before == blinded) got else got.copy(target = null))
-        known = news
     }
     private data class Sight(val target: SkydiveWindows.Target?, val bounds: android.graphics.Rect, val awake: Boolean)
 
     /** For a touch: look again unless nothing has been reported since the last look and the window is still
      * in front. System UI changes what it asks within one window, so that is always read anew. */
     private suspend fun check() {
-        val target = scene?.target
-        if (target == null || known != ax.news || target.app == "com.android.systemui" || !ax.steady(target)) look()
+        fun sure() = scene?.target?.let { known == ax.news && it.app != "com.android.systemui" && ax.steady(it) } == true
+        if (sure()) return
+        // The look that the last report has set off tells the same. Another one would only stand in line behind it.
+        under?.takeIf { it.news == ax.news }?.let { it.over.await(); if (sure()) return }
+        look()
     }
 
     /** A password field has the focus. Stop the pictures now and ask questions later. */
@@ -336,13 +377,14 @@ class SkydiveForeground : android.app.Service() {
         }
         val last = scene
         if (last?.target == next && next != null) return
+        if (next != null) { divide(next.panes); places.seen(next.panes.map { it.app }) }
         if (next == null) {
             // The focus is between two windows, or on something the model may not see.
             // Nothing is sent or pressed until it comes back.
             if (scene != null || lostAt == 0L) lostAt = now()
             scene = null
             generation = -1
-            controls?.targetChanged(false)
+            if (halves.isEmpty() || ax.barred) controls?.targetChanged(false)
             // Android announces a dark screen only after it has faded out.
             if (!sight.awake) return end(getString(R.string.end_locked))
             // The event that ends this can come before the new window has a tree. Do not wait for another.
@@ -353,14 +395,35 @@ class SkydiveForeground : android.app.Service() {
         lostAt = 0
         // Within one window the focus and the keyboard come and go without anybody leaving it.
         val before = last?.target ?: scenes.values.lastOrNull()?.target
-        val moved = before?.id != next.id || before.app != next.app
-        val own = now() - inputEnd < OWN_MS || action?.isActive == true
+        val moved = before == null || !next.beside(before)
+        val own = now() - inputEnd < OWN_MS || acting
         if (moved && !own) {
             chain++
             gesture?.cancel()
             controls?.finder?.close()
         }
         enter(next, moved)
+    }
+
+    private fun divide(panes: List<SkydiveWindows.Pane>) {
+        if (panes.isEmpty() && halves.isEmpty()) return
+        val width = screen.width().toFloat(); val height = screen.height().toFloat()
+        shots.split(panes.map { floatArrayOf(it.box.left / width, it.box.top / height, it.box.right / width, it.box.bottom / height) })
+        if (halves.map { it.part } != shots.halves) halves = shots.halves.mapIndexed { i, part ->
+            // The keyboard makes a half smaller. What was done in it stays done.
+            val old = halves.getOrNull(i) ?: whole
+            Area(part).apply { inputAt = old.inputAt; inputEnd = old.inputEnd; if (old !== whole) tapped = old.tapped }
+        }
+        controls?.split(panes.map { it.box })
+    }
+
+    /** The halves of a split screen in the picture that shows them. */
+    fun halves(id: Long): org.json.JSONArray? {
+        val panes = scenes[id]?.target?.panes?.takeIf { it.isNotEmpty() } ?: return null
+        val scale = minOf(w.toFloat() / screen.width(), h.toFloat() / screen.height())
+        fun x(at: Int) = (at * scale + (w - screen.width() * scale) / 2).toInt()
+        fun y(at: Int) = (at * scale + (h - screen.height() * scale) / 2).toInt()
+        return org.json.JSONArray(panes.map { org.json.JSONArray(listOf(x(it.box.left), y(it.box.top), x(it.box.right), y(it.box.bottom))) })
     }
 
     private fun enter(target: SkydiveWindows.Target, moved: Boolean) {
@@ -376,7 +439,7 @@ class SkydiveForeground : android.app.Service() {
     private fun renew(touched: Boolean = false) {
         chain++
         if (touched) gesture?.drop() else gesture?.cancel()
-        action?.cancel()
+        actions.forEach { it.cancel() }
         peer?.interrupt()
         val target = scene?.target
         if (target == null) generation = -1 else enter(target, true)
@@ -384,7 +447,7 @@ class SkydiveForeground : android.app.Service() {
 
     private fun stopInput() {
         gesture?.cancel()
-        action?.cancel()
+        actions.forEach { it.cancel() }
     }
 
     /** A real finger is on the screen. Everything the model was doing ends here. */
@@ -430,6 +493,7 @@ class SkydiveForeground : android.app.Service() {
         usedAt = now()
         when (method) {
             "skydive_look" -> { peer?.refresh(); return }
+            "skydive_restyle" -> return done(if (controls?.restyle(p.optString("text")) == true) true else Reply.FAILED.wire)
             "skydive_blocked" -> { controls?.announce(getString(R.string.step_blocked), null, null); return }
             "skydive_confirm" -> {
                 if (p.optBoolean("cancel")) { controls?.withdraw(); return }
@@ -444,7 +508,7 @@ class SkydiveForeground : android.app.Service() {
         }
         // A safety check, a stop or a new instruction. What still waits for the screen must not go out after it.
         if (method == "skydive_interrupt") {
-            if (action?.isActive == true) stopInput()
+            if (acting) stopInput()
             return done(true)
         }
         val input = method != "skydive_label" && method != "skydive_ink" && method != "skydive_cursor"
@@ -464,7 +528,8 @@ class SkydiveForeground : android.app.Service() {
             if (reply != Reply.DONE) Log.i("Joyride", "$method ${reply.name.lowercase()}, spot ${spot?.name?.lowercase()}, ${now() - inputEnd} ms after input")
             done(reply.wire)
         }
-        if (input) action = job
+        actions.removeAll { !it.isActive }
+        if (input) actions += job
     }
 
     // The picture may be scaled into a slightly different shape. Map its pixels back to the middle of the screen's.
@@ -475,15 +540,16 @@ class SkydiveForeground : android.app.Service() {
     }
 
     // Drawing holds this thread. A touch must not wait for the cursor or the state text, so they come after it.
-    private var aim: PointF? = null
-    private val pointing = Runnable { aim?.let { controls?.point(it.x, it.y, false) } }
+    private val aims = arrayOfNulls<PointF>(2)
+    private val pointing = Array(2) { i -> Runnable { aims[i]?.let { controls?.point(it.x, it.y, false) } } }
+    private fun hand(at: PointF?) = if (at != null && scene?.target?.panes?.getOrNull(1)?.box?.contains(at.x.toInt(), at.y.toInt()) == true) 1 else 0
 
     private var floor: Int? = null
     private val telling = Runnable { controls?.announce(said, shots.latest?.grid, floor) }
 
     private suspend fun perform(method: String, p: JSONObject): Reply {
         spot = null
-        if (p.has("x")) main.removeCallbacks(pointing)
+        if (p.has("x") && w > 0) main.removeCallbacks(pointing[hand(onScreen(p.getDouble("x"), p.getDouble("y")))])
         // A finger that is already down, and what Joyride draws itself, do not depend on the focus.
         if (method != "skydive_label" && method != "skydive_cursor" && method != "skydive_ink" &&
             !(method == "drag" && p.optString("phase") != "down")) { if (method == "type_text" || method == "press_key") look() else check() }
@@ -493,11 +559,12 @@ class SkydiveForeground : android.app.Service() {
             val words = p.getString("text")
             if (controls == null || words.isBlank()) return Reply.STALE
             said = words.trim()
+            if (p.has("px")) controls?.about(onScreen(p.getDouble("px"), p.getDouble("py")))
             // Words that a step follows only describe it, and the user can see that for themselves.
             main.removeCallbacks(telling)
             // A move just before them says what they are about. Let it come first.
             main.postDelayed(telling, if (p.optBoolean("question")) 2 * POINT_MS else TELL_MS)
-            floor = withContext(eyes) { ax.keyboardTop() }
+            floor = withContext(hands) { ax.keyboardTop() }
             main.removeCallbacks(settle)
             main.postDelayed(settle, SAID_MS) // An answer usually ends the work.
             return Reply.DONE
@@ -508,10 +575,9 @@ class SkydiveForeground : android.app.Service() {
         when (method) {
             "skydive_ink" -> { if (p.optBoolean("clear")) main.removeCallbacks(telling); return if (scene?.target?.id == seen.target.id && controls?.draw(p, w, h) == true) Reply.DONE else Reply.STALE }
             "skydive_cursor" -> {
-                aim = at
-                main.removeCallbacks(pointing)
-                main.postDelayed(pointing, POINT_MS)
-                return if (scene != null) Reply.DONE else Reply.STALE
+                hand(at).let { aims[it] = at; main.removeCallbacks(pointing[it]); main.postDelayed(pointing[it], POINT_MS) }
+                // One half of a split screen may be between two pages while the other goes on.
+                return if (scene != null || halves.isNotEmpty() && !ax.barred) Reply.DONE else Reply.STALE
             }
             "drag" -> {
                 val id = p.optLong("gesture_id", -1)
@@ -525,7 +591,7 @@ class SkydiveForeground : android.app.Service() {
                 }
             }
             "click" -> {
-                val again = p.optBoolean("again") && tapped != null
+                val again = p.optBoolean("again") && (half(seen.target, at) ?: whole).tapped != null
                 (if (again) twice(seen, shot, at!!) else standing(seen, shot, at!!))?.let { return it }
                 mine(seen, at)?.let { return it }
                 // As on a desktop, a click beside the search closes it.
@@ -533,13 +599,25 @@ class SkydiveForeground : android.app.Service() {
                 mayMoveFocus = true
                 leaving = scene?.target?.editor
                 val long = p.optString("mouse_button") == "right"
-                val item = if (hand.holding) null else withContext(eyes) { ax.item(at!!.x.toInt(), at.y.toInt()) }
+                val split = scene?.target?.pane(at!!.x, at.y)
+                val looked = spot
+                // Where the windows are not where Android says, only a touch lands on what the model has seen.
+                val found = if (hand.holding || scene?.target?.torn == true) null else withContext(hands) { ax.place(at!!.x.toInt(), at.y.toInt()) }
+                val item = found?.item
+                val field = split != null && found?.editable == true
                 if (seen.chain != chain) return Reply.STALE
                 var late = false
                 val reply = input(at) {
+                    // The keyboard is there for the other half, and goes with the focus.
+                    val crosses = split != null && scene?.target.let { it?.keyboard != null && it.id != split.id }
                     val asked = item?.let { ask(it, at!!, long) }
                     late = asked == false
-                    asked ?: hand.tap(at!!.x, at.y, long, p.optBoolean("twice"))
+                    // The other half may have had the finger in the meantime.
+                    asked ?: hand.tap(at!!.x, at.y, long, p.optBoolean("twice"), after = { if (field || crosses) keys(field, crosses) }) {
+                        // Asking Android takes a while. The look at the picture takes none and comes last.
+                        (split == null || withContext(hands) { ax.reaches(split.box, at.x.toInt(), at.y.toInt(), seen.target.keyboard != null) }) &&
+                            seen.chain == chain && (again || like(shot, at).let { if (split == null) it != Spot.CHANGED || it == looked else it == Spot.SAME || it == looked })
+                    }
                 }
                 return if (late) Reply.FAILED else reply
             }
@@ -548,59 +626,74 @@ class SkydiveForeground : android.app.Service() {
         if (seen.chain != chain) return Reply.STALE
         back() ?: return away()
         if (seen.chain != chain) return Reply.STALE
+        // The half that was pressed last. Without a press the keys go to the one with the focus.
+        val meant = if (p.has("px")) onScreen(p.getDouble("px"), p.getDouble("py")).takeIf { half(scene?.target, it)?.tapped != null } else null
         if (method == "skydive_scroll") {
+            // One app may have the whole screen by now, or another one this half.
+            val then = seen.target.pane(at!!.x, at.y)?.app
+            if (seen.target.panes.isEmpty() != halves.isEmpty() || then != scene?.target?.pane(at.x, at.y)?.app &&
+                (half(scene?.target, at)?.inputAt ?: 0) <= (shot?.at ?: 0)) return Reply.STALE
+            // Between the halves of a split screen there is nothing to scroll.
+            if (halves.isNotEmpty() && scene?.target?.pane(at!!.x, at.y) == null) home(null).let { at!!.set(it.exactCenterX(), it.exactCenterY()) }
             val sx = screen.width() / w.toDouble()
             val dx = p.optDouble("dx", 0.0) * sx
             val dy = p.optDouble("dy", 0.0) * sx
             controls?.point(at!!.x, at.y, false)
-            val top = withContext(eyes) { ax.keyboardTop() }
+            val top = withContext(hands) { ax.keyboardTop() }
             if (top != null && at!!.y >= top) at.y = maxOf(top - 60 * density, screen.top + 120 * density)
             var area = scrollable(at!!.x, at.y)
             if (top != null) area = Rect(area ?: screen).apply { bottom = minOf(bottom, top) }.takeIf { it.height() > 0 } ?: area
             if (seen.chain != chain) return Reply.STALE
-            return input(null) { hand.scroll(at.x, at.y, dx.toFloat(), dy.toFloat(), area) }
+            area = within(area, home(at))
+            return input(null, at) { hand.scroll(at.x, at.y, dx.toFloat(), dy.toFloat(), area) }
         }
         val text = if (method == "type_text") p.getString("text") else null
         val key = if (method == "press_key") p.getString("key").lowercase() else null
         val finder = controls!!.finder
         if (finder.open && key !in SYSTEM) {
+            if (text != null) controls?.typing(null)
+            noted(true)
             val reply = if (text != null) (if (finder.type(text)) Reply.DONE else Reply.FAILED) else finder.key(key!!)
             noted(true)
             peer?.refresh()
             return reply
         }
         when (key) {
-            "back" -> return global(AccessibilityService.GLOBAL_ACTION_BACK)
+            "back" -> { turnTo(meant)?.let { if (it != Reply.DONE) return it }; return global(AccessibilityService.GLOBAL_ACTION_BACK) }
             "launcher" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_HOME) }
             "recents" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_RECENTS) }
             "notifications" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS) }
             "quick_settings" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS) }
             "spotlight" -> { finder.show(); noted(false); peer?.refresh(); return Reply.DONE }
             "address" -> {
+                turnTo(meant)?.let { if (it != Reply.DONE) return it }
                 val bar = withContext(eyes) { ax.addressBar() } ?: return Reply.FAILED
                 mayMoveFocus = true
                 leaving = scene?.target?.editor
                 val at = PointF(bar.exactCenterX(), bar.exactCenterY())
                 return input(at) { hand.tap(at.x, at.y, false) }
             }
-            "page_up", "page_down" -> return page(key == "page_down")
+            "page_up", "page_down" -> return page(key == "page_down", meant)
             // Whatever the user copied before is theirs, and may be a password.
             "ctrl+v" -> if (!copied) return Reply.FAILED
         }
+        val turned = turnTo(meant)
+        if (turned != null && turned != Reply.DONE && key !in SCROLLING) return turned
         // The app moved on to another field by itself since the picture was taken.
         val field = seen.target.editor
         if (field != null && shot != null && inputAt < shot.at && scene?.target?.editor.let { it != null && it != field }) return Reply.STALE
-        val target = editor(shot)
+        val target = if (turned == Reply.STALE) null else editor(shot)
         if (seen.chain != chain) return Reply.STALE
         if (target == null) return when {
             scene == null -> Reply.FAILED // The focus is on something the model may not type into.
-            key == "space" -> page(true)
-            key == "up" || key == "down" -> wheel(if (key == "down") .12f else -.12f)
-            key == "home" || key == "end" || key == "ctrl+home" || key == "ctrl+end" -> edge(key.endsWith("end"))
+            key == "space" -> page(true, meant)
+            key == "up" || key == "down" -> wheel(if (key == "down") .12f else -.12f, meant)
+            key == "home" || key == "end" || key == "ctrl+home" || key == "ctrl+end" -> edge(key.endsWith("end"), meant)
             else -> Reply.FAILED
         }
+        if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) })
         val reply = withContext(eyes) { SkydiveEditor.apply(ax, target, p, text, keyboard) }
-        if (key != null && key.substringAfterLast('+') in setOf("tab", "enter")) { mayMoveFocus = true; leaving = target.editor; tapped = null }
+        if (key != null && key.substringAfterLast('+') in setOf("tab", "enter")) { mayMoveFocus = true; leaving = target.editor; whole.tapped = null }
         if (reply == Reply.DONE) {
             noted(false)
             if (key == "ctrl+c" || key == "ctrl+x") copied = SkydiveEditor.copied
@@ -609,21 +702,29 @@ class SkydiveForeground : android.app.Service() {
     }
 
     private fun noted(focus: Boolean) {
-        inputAt = now()
-        shots.touched(inputAt)
-        inputEnd = inputAt
-        if (focus) { mayMoveFocus = true; tapped = null }
+        begin(null)
+        if (focus) { mayMoveFocus = true; whole.tapped = null }
     }
 
-    private suspend fun input(at: PointF?, act: suspend () -> Boolean): Reply {
-        inputAt = now()
-        shots.touched(inputAt)
-        inputEnd = inputAt
-        if (at != null) tapped = at
+    /** An input goes in at a place, or anywhere. */
+    private fun begin(at: PointF?): List<Area> {
+        val time = now()
+        return (half(scene?.target, at)?.let { listOf(it, whole) } ?: (halves + whole)).onEach {
+            it.inputAt = time
+            it.inputEnd = time
+            it.part.touched(time)
+        }
+    }
+
+    /** @param at where a finger presses. @param where the part of the screen it changes. */
+    private suspend fun input(at: PointF?, where: PointF? = at, act: suspend () -> Boolean): Reply {
+        val areas = begin(where)
+        if (at != null) areas.forEach { it.tapped = at }
         // Android may report the end of a touch late. Show what it did without waiting for that.
         peer?.refresh(SHOW_MS)
         val ok = act()
-        inputEnd = now()
+        val end = now()
+        areas.forEach { it.inputEnd = end }
         // An input that changes nothing still gets a picture that shows so.
         peer?.refresh()
         return if (ok) Reply.DONE else if (gesture?.refused == true) Reply.FAILED else Reply.STALE
@@ -634,7 +735,7 @@ class SkydiveForeground : android.app.Service() {
     private suspend fun ask(item: AccessibilityNodeInfo, at: PointF, long: Boolean): Boolean? {
         controls?.point(at.x, at.y, true)
         val since = now()
-        val done = withContext(eyes) { item.performAction(
+        val done = withContext(hands) { item.performAction(
             if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK) }
         // An app that answers late may still press it.
         return if (done) true else if (now() - since > 500) false else null
@@ -649,7 +750,7 @@ class SkydiveForeground : android.app.Service() {
     }
 
     // Between two windows nothing has the focus. Give the next one a moment.
-    private suspend fun back(ms: Long = 1_200): Scene? {
+    private suspend fun back(ms: Long = if (halves.isEmpty()) 1_200 else 2_500): Scene? {
         val end = now() + ms
         while (scene == null && now() < end) { delay(25); look() }
         return scene
@@ -661,7 +762,7 @@ class SkydiveForeground : android.app.Service() {
     /** Joyride's own notification is only for the user. Whatever was asked, nobody may have touched the screen since. */
     private suspend fun mine(seen: Scene, at: PointF) = when {
         controls?.holds(at) == true -> Reply.FAILED
-        scene?.target?.app == "com.android.systemui" && withContext(eyes) { ax.own(at.x.toInt(), at.y.toInt()) } -> Reply.FAILED
+        scene?.target?.app == "com.android.systemui" && withContext(hands) { ax.own(at.x.toInt(), at.y.toInt()) } -> Reply.FAILED
         seen.chain != chain -> Reply.STALE
         else -> null
     }
@@ -669,10 +770,80 @@ class SkydiveForeground : android.app.Service() {
     private fun cells() = minOf(w.toFloat() / screen.width(), h.toFloat() / screen.height()) / Grid.SIZE
     private fun around(scale: Float) = maxOf(2, (20 * resources.displayMetrics.density * scale).toInt())
 
+    /** Whether the window under a point is still the one in the picture. */
+    private fun same(seen: SkydiveWindows.Target, here: SkydiveWindows.Target, at: PointF): Boolean {
+        fun SkydiveWindows.Target.at() = if (panes.isEmpty()) id to app else pane(at.x, at.y)?.let { it.id to it.app }
+        val then = seen.at()
+        return then == here.at() && (then != null || seen.beside(here)) // Neither half has the bar between them.
+    }
+
+    /** How the place looks now, against the picture. Only the control that was pressed lights up. */
+    private fun like(shot: Shot?, at: PointF): Spot {
+        val scale = cells()
+        val area = half(scene?.target, at) ?: whole
+        val pressed = area.tapped?.let { abs(it.x - at.x) < 40 * density && abs(it.y - at.y) < 40 * density } == true
+        return if (shot == null) Spot.UNKNOWN else
+            shots.compare(shot, (at.x * scale).toInt(), (at.y * scale).toInt(), around(scale), if (pressed) area.inputAt else 0, area.part)
+    }
+
+    /** The half of the screen the keys are meant for: the one the model points at, or else the one with the focus. */
+    private fun home(at: PointF?): Rect {
+        val target = scene?.target ?: return screen
+        return (at?.let { target.pane(it.x, it.y) } ?: target.panes.firstOrNull { it.id == target.id })?.box ?: screen
+    }
+
+    /** Keep a finger off the bar between two halves. */
+    private fun within(area: Rect?, home: Rect): Rect? {
+        if (home === screen) return area
+        val bar = (28 * density).toInt()
+        val free = Rect(if (home.left > screen.left) home.left + bar else home.left, if (home.top > screen.top) home.top + bar else home.top,
+            if (home.right < screen.right) home.right - bar else home.right, if (home.bottom < screen.bottom) home.bottom - bar else home.bottom)
+        if (area != null) free.intersect(area)
+        return free
+    }
+
+    /** A field that is pressed brings up the keyboard, and a press in the other half sends it away. Either moves both
+     * halves, and a busy phone loses track of them when a touch comes in between. Nobody touches them until it is over. */
+    private suspend fun keys(come: Boolean, cross: Boolean) {
+        val since = now()
+        var over = false
+        while (now() - since < 2_000) {
+            delay(30)
+            over = over || (withContext(hands) { ax.keyboardTop() } != null) == come
+            // Some fields bring no keyboard. One that Android has connected to its field is on its way.
+            val most = if (come && ax.inputStartedAt >= since) 1_500 else 600
+            val waited = now() - since
+            if (now() - maxOf(since, whole.part.changedAt) >= 120 && (over && (waited >= 300 || !cross) || waited > most)) return
+        }
+    }
+
+    /** Both halves were touched, and the keys are for the one that did not keep the focus. Give it back.
+     * @return null when the focus is where it should be, DONE once it is, STALE when it cannot go there. */
+    private suspend fun turnTo(at: PointF?): Reply? {
+        val target = scene?.target ?: return null
+        val meant = at?.let { target.pane(it.x, it.y) } ?: return null
+        val area = halves.getOrNull(target.panes.indexOf(meant))
+        if (meant.id == target.id) area?.tapped?.let { whole.tapped = it }
+        if (meant.id == target.id || target.panes.none { it.id == target.id }) return null
+        mayMoveFocus = true
+        leaving = target.editor
+        suspend fun there(): Boolean {
+            val end = now() + 1_000
+            while (scene?.target?.let { it.pane(at.x, at.y)?.id == it.id } != true) { if (now() > end) return false; delay(25); look() }
+            return true
+        }
+        if (withContext(eyes) { ax.turn(meant.id) } && there()) return Reply.DONE
+        // Another touch on the same field does no harm. Anywhere else it might.
+        val field = area?.tapped ?: return Reply.STALE
+        if (!withContext(eyes) { ax.editable(field.x.toInt(), field.y.toInt()) }) return Reply.STALE
+        input(field) { gesture!!.tap(field.x, field.y, false) }.let { if (it != Reply.DONE) return it }
+        return if (there()) Reply.DONE else Reply.STALE
+    }
+
     /** The second of two quick taps does not wait for the first to show, but never lands on something new. */
     private fun twice(seen: Scene, shot: Shot?, at: PointF): Reply? {
         val scale = cells()
-        return if (seen.chain == chain && scene?.target?.id == seen.target.id && (shot == null ||
+        return if (seen.chain == chain && scene?.target?.let { same(seen.target, it, at) } == true && (shot == null ||
                 shots.lit(shot, (at.x * scale).toInt(), (at.y * scale).toInt(), around(scale)))) null else Reply.STALE
     }
 
@@ -681,7 +852,9 @@ class SkydiveForeground : android.app.Service() {
         if (seen.chain != chain) return Reply.STALE
         controls?.unveil(at)
         // Taken before the model's own last input showed. Its next picture may already be another page.
-        val mine = shot == null || shot.at < inputEnd || now() - inputEnd < shots.patience + 400 && !shots.answered(shot)
+        val area = half(seen.target, at) ?: whole
+        val part = area.part
+        val mine = shot == null || shot.at < area.inputEnd || now() - area.inputEnd < part.patience + 400 && !part.answered(shot)
         if (mine) {
             // The model's own last input may still be changing the screen. Once it has, and the screen
             // rests, go on. An app that shows nothing yet may only be slow, so give it longer.
@@ -691,26 +864,23 @@ class SkydiveForeground : android.app.Service() {
                 // A phone too busy to come back here in time keeps the app waiting too. That time does not count.
                 lost = minOf(2_000L, lost + maxOf(0L, now() - last - 40))
                 last = now()
-                val since = last - inputEnd - lost
-                if (since >= shots.patience + 400 || since >= (if (shots.answered()) 280 else shots.patience) && now() - shots.changedAt >= 90) break
+                val since = last - area.inputEnd - lost
+                if (since >= part.patience + 400 || since >= (if (part.answered()) 280 else part.patience) && now() - part.changedAt >= 90) break
                 delay(20)
             }
         }
         if (mine) check()
         val here = back() ?: return away()
-        if (here.target.id != seen.target.id || here.target.app != seen.target.app) return Reply.STALE
-        val scale = cells()
-        // Only the control that was pressed lights up.
-        val pressed = tapped?.let { abs(it.x - at.x) < 40 * density && abs(it.y - at.y) < 40 * density } == true
-        fun look() = if (shot == null) Spot.UNKNOWN else
-            shots.compare(shot, (at.x * scale).toInt(), (at.y * scale).toInt(), around(scale), if (pressed) inputAt else 0)
-        spot = look()
-        val strict = mine || here.id != seen.id
+        if (!same(seen.target, here.target, at)) return Reply.STALE
+        var spot = like(shot, at)
+        // The focus going to the other half of a split screen changes nothing here.
+        val strict = mine || here.id != seen.id && (area === whole || here.target.pane(at.x, at.y) != seen.target.pane(at.x, at.y))
         // Joyride's own cursor is on its way out of the picture.
         val end = now() + 300
-        while (strict && shot != null && spot == Spot.UNKNOWN && now() < end) { delay(20); spot = look() }
+        while (strict && shot != null && spot == Spot.UNKNOWN && now() < end) { delay(20); spot = like(shot, at) }
+        this.spot = spot
         if (seen.chain != chain) return Reply.STALE
-        return when (spot!!) {
+        return when (spot) {
             Spot.SAME -> null
             Spot.CHANGED -> Reply.STALE
             Spot.MOVING, Spot.UNKNOWN -> if (strict) Reply.STALE else null
@@ -757,33 +927,38 @@ class SkydiveForeground : android.app.Service() {
         }
     }
 
-    private suspend fun scrollable(x: Float, y: Float) = withContext(eyes) { ax.scrollable(x.toInt(), y.toInt()) }
+    private suspend fun scrollable(x: Float, y: Float) = withContext(hands) { ax.scrollable(x.toInt(), y.toInt()) }
 
-    private suspend fun wheel(share: Float): Reply {
+    private suspend fun wheel(share: Float, at: PointF?): Reply {
         back() ?: return Reply.STALE
-        val area = scrollable(screen.exactCenterX(), screen.exactCenterY())
-        val height = (area ?: screen).height()
-        return input(null) { gesture!!.scroll(screen.exactCenterX(), (area ?: screen).exactCenterY(), 0f, -share * height, area) }
+        val home = home(at)
+        val area = within(scrollable(home.exactCenterX(), home.exactCenterY()), home)
+        val middle = PointF(home.exactCenterX(), (area ?: home).exactCenterY())
+        val height = (area ?: home).height()
+        return input(null, middle) { gesture!!.scroll(middle.x, middle.y, 0f, -share * height, area) }
     }
-    private suspend fun page(down: Boolean) = wheel(if (down) .8f else -.8f)
+    private suspend fun page(down: Boolean, at: PointF?) = wheel(if (down) .8f else -.8f, at)
 
     /** Until the app has stopped moving. The slower its pictures come, the longer one must look. */
-    private suspend fun settle(since: Long, end: Long) {
-        var last = shots.changedAt
+    private suspend fun settle(since: Long, end: Long, part: Shots.Part) {
+        var last = part.changedAt
         var gap = 150L
         while (now() < end && now() - last < (gap * 2).coerceAtMost(600)) {
             delay(20)
-            val at = shots.changedAt
+            val at = part.changedAt
             if (at != last && last > since) gap = maxOf(gap, at - last)
             last = at
         }
     }
 
-    private suspend fun edge(down: Boolean): Reply {
+    private suspend fun edge(down: Boolean, at: PointF?): Reply {
         back() ?: return Reply.STALE
         val end = now() + 5_000
-        val area = scrollable(screen.exactCenterX(), screen.exactCenterY())
-        return input(null) {
+        val home = home(at)
+        val middle = PointF(home.exactCenterX(), home.exactCenterY())
+        val area = within(scrollable(middle.x, middle.y), home)
+        val part = (half(scene?.target, middle) ?: whole).part
+        return input(null, middle) {
             var flings = 1
             var quiet = 0
             do {
@@ -794,13 +969,13 @@ class SkydiveForeground : android.app.Service() {
                     if (!gesture!!.fling(down, area)) return@input false
                 }
                 // A busy phone shows the first movement late.
-                while (shots.changedAt <= began + 90 && now() < began + LATE_MS) delay(20)
-                settle(began, end)
+                while (part.changedAt <= began + 90 && now() < began + LATE_MS) delay(20)
+                settle(began, end, part)
                 // At its end a page only stretches, and comes back to the same picture. One that
                 // did not even stretch is asked again.
-                if (shots.still(before) && (shots.changedAt > began + 90 || ++quiet == 2)) break
+                if (part.still(before) && (part.changedAt > began + 90 || ++quiet == 2)) break
                 // A movement that ran its full length has a long way to go. Several strokes add up.
-                flings = if (shots.changedAt > began + 900) 3 else 1
+                flings = if (part.changedAt > began + 900) 3 else 1
             } while (now() < end)
             true
         }
@@ -816,6 +991,8 @@ class SkydiveForeground : android.app.Service() {
         gesture?.cancel()
         scope.cancel()
         eyes.close()
+        hands.close()
+        places.close()
         unregisterReceiver(locked)
         peer?.close()
         val pillShown = try {

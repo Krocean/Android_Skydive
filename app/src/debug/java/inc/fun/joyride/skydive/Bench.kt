@@ -54,7 +54,8 @@ class Bench : ContentProvider() {
                 val next = BenchPeer(context!!, body)
                 peer = next
                 SkydivePeer.loopback = next::answer
-                SkydiveVideo.encoders = org.webrtc.BenchEncoders::create
+                val part = body.optInt("part")
+                SkydiveVideo.encoders = { org.webrtc.BenchEncoders.create(it, part) }
                 JSONObject().put("armed", true).put("controls", SkydiveWindows.instance != null)
             }
             "stop" -> { SkydiveForeground.active?.let { it.mainExecutor.execute { it.end() } }; peer?.close(); peer = null; JSONObject() }
@@ -63,6 +64,7 @@ class Bench : ContentProvider() {
             "send" -> peer!!.commands(body)
             "event" -> { peer!!.text(body.toString()); JSONObject() }
             "stats" -> peer!!.stats()
+            "colours" -> peer!!.colours(body.getJSONArray("at"))
             "script" -> peer!!.script(body)
             "watch" -> peer!!.watch(body)
             "main" -> peer!!.watchMain(body.optBoolean("on"))

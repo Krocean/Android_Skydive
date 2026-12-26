@@ -50,6 +50,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
             leaving = false
             visibility = VISIBLE
             alpha = 0f
+            translationX = 0f
             translationY = 4 * density
         }
         animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(DecelerateInterpolator()).withEndAction(null).start()
@@ -70,6 +71,16 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         return measuredWidth to measuredHeight
     }
 
+    /** Whether there are words on it that somebody may be reading. */
+    val reading get() = visibility == VISIBLE && !leaving
+
+    /** It has a new place [dx] and [dy] from here. The eye must be able to follow. */
+    fun glide(dx: Float, dy: Float) {
+        translationX += dx
+        translationY += dy
+        animate().alpha(1f).translationX(0f).translationY(0f).setDuration(140).setInterpolator(DecelerateInterpolator()).withEndAction(null).start()
+    }
+
     /** Read, or in the user's way. */
     fun leave() {
         if (visibility != VISIBLE || leaving) return
@@ -85,6 +96,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         visibility = INVISIBLE
         leaving = false
         alpha = 1f
+        translationX = 0f
         translationY = 0f
         words.text = null
     }

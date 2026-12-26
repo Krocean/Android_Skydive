@@ -7,7 +7,7 @@ export class InvalidCommand extends Error {}
 
 // The Swift decoder reads independent nested containers for the two
 // axes. A relative move needs a known cursor on this Android window.
-function axis(value, origin) {
+export function axis(value, origin) {
   const {absolute, relative} = value ?? {};
   if (Number.isSafeInteger(absolute) && absolute >= 0 && relative === undefined) return absolute;
   if (Number.isSafeInteger(relative) && absolute === undefined && origin !== undefined) {
@@ -141,7 +141,7 @@ export function desktopCommand(command, cursor, frame) {
 
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
 // note(what) for the log, blocked() after a refused safety check, withdraw() for an open question
-// to the user, and mayHangUp().
+// to the user, mayHangUp(), and plan(ready, fresh) for the halves of a split screen: which steps can go on beside others.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = false, revision = 0;
   let tail, waiting = 0;
@@ -298,6 +298,73 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     }
     return kind;
   }
+  // The halves of a split screen are two places to work. A step in one half waits only for the steps before it
+  // there. A step that needs the whole phone, like typing, waits for both halves, and both wait for it.
+  const halves = [{revision:0}, {revision:0}];
+  let spreading = 0;
+  // Two halves finish in their own time. Answers still leave in the order the steps came.
+  const outbox = [];
+  function answer(slot, send) {
+    slot.send = send;
+    while (outbox[0]?.send) outbox.shift().send();
+  }
+  /** Something in one half did not work out. What was still to come there may have built on it. */
+  function lapse(half) { halves[half].revision++; }
+  async function spread(ready, plan, report, started) {
+    const prior = tail;
+    if (prior?.kind !== 'halves') for (const half of halves) { half.end = prior?.promise; half.tap = undefined; }
+    const current = {kind:'halves', ...Promise.withResolvers()};
+    tail = current;
+    busy = true;
+    spreading++;
+    waiting += ready.length;
+    const jobs = ready.map(({id, command, stamp, senseless, again}, i) => {
+      const {half, place} = plan.steps[i];
+      if (again) {
+        const before = completed.get(id);
+        if (before) report(before, false);
+        return;
+      }
+      const own = half === undefined ? halves : [halves[half]];
+      const before = own.map(h => h.end), known = own.map(h => h.revision);
+      const slot = {};
+      outbox.push(slot);
+      const job = (async () => {
+        await Promise.all(before);
+        let status = 'skipped', code = 'stale_context';
+        if (command?.type === 'computer.hold') queuedHolds.delete(id);
+        if (senseless) { interrupt(); status = 'failed'; code = undefined; }
+        else if (command?.type === 'computer.confirm.cancel') status = 'succeeded';
+        else if (command && started === revision && own.every((h, n) => h.revision === known[n])) {
+          const tap = own.length === 1 ? own[0].tap : undefined;
+          for (const h of own) h.tap = undefined;
+          const result = await execute(command, ++serial, stamp, tap, {half, ...place});
+          for (const h of own) h.tap = result.tap;
+          if (result.invalid) { status = 'failed'; code = result.code; }
+          else if (!result.interrupted) status = 'succeeded';
+        }
+        const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
+        completed.set(id, result);
+        answer(slot, () => report(result, false));
+      })();
+      for (const h of own) h.end = job;
+      return job;
+    });
+    try { await Promise.all(jobs); }
+    catch (error) { interrupt(); throw error; }
+    finally {
+      // Whoever comes next waits for this and for everything that was already running.
+      if (prior?.kind === 'halves') await prior.promise;
+      waiting -= ready.length;
+      if (!--spreading) {
+        busy = false;
+        for (const send of deferredReports.splice(0)) send();
+      }
+      if (tail === current) tail = undefined;
+      plan.arrive();
+      current.resolve();
+    }
+  }
   async function receive(event, report, skip) {
     if (event.type === 'computer.safety.started') {
       if (checks.size && !inOrder) throw Error('Overlapping safety checks');
@@ -348,6 +415,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (!inOrder) throw Error('Too many pending command updates');
       return deliver(ready, report, -1);
     }
+    const plan = inOrder && report ? manners.plan?.(ready, !tail) : undefined;
+    if (plan) return spread(ready, plan, report, started);
     waiting += ready.length;
     const prior = tail;
     const current = {kind, ...Promise.withResolvers()};
@@ -458,5 +527,5 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       }
     }
   }
-  return {receive, interrupt, get paused() { return checks.size > 0; }, get revision() { return revision; }};
+  return {receive, interrupt, lapse, get paused() { return checks.size > 0; }, get revision() { return revision; }};
 }
