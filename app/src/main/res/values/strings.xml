@@ -53,11 +53,16 @@
     <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
     <string name="pill_timeout">The 10-minute limit is up. Start again to go on.</string>
-    <string name="session_note">Touch the screen to pause</string>
+    <string name="session_note">Touch the screen to stop what it is doing. Speak and it goes on.</string>
     <string name="state_connecting">Connecting</string>
     <string name="state_listening">Listening</string>
     <string name="state_working">Working</string>
     <string name="state_paused">Paused</string>
+    <string name="muted_note">Turn the microphone on to speak.</string>
+    <string name="microphone_on">Mic on</string>
+    <string name="microphone_off">Mic off</string>
+    <string name="on">On</string>
+    <string name="off">Off</string>
     <string name="state_muted">Muted</string>
     <string name="state_offline">Reconnecting</string>
     <string name="finder_hint">App name</string>
@@ -154,7 +159,7 @@
     <string name="press_none">None</string>
     <string name="picture_failed">That photo could not be made into a cursor. Please choose another.</string>
     <string-array name="sayings">
-        <item>Text that I\'m running late</item>
+        <item>Text that I\'m late</item>
         <item>Play lo-fi on YouTube</item>
         <item>Wake me up at seven</item>
         <item>Find the way home</item>

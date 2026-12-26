@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
                 if (live) SkydiveForeground.active?.end() else startVoice()
             }, { if (!pendingStart && !signing) show(Page.SETTINGS) }, { show(Page.CURSOR) },
                 { SkydiveForeground.active?.let { session -> session.muted?.let { session.setMicrophoneMuted(!it) } } })
-            Page.SETTINGS -> SettingsView(this, ::goBack, settings(), version())
+            Page.SETTINGS -> SettingsView(this, ::goBack, settings(), version(), notices)
             Page.CURSOR -> CursorView(this, ::goBack, { StartWidget.refresh(this) }) {
                 pickPicture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
@@ -226,6 +226,7 @@ class MainActivity : ComponentActivity() {
         if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
         when (val view = current) {
             is CursorView -> view.reload(reading > 0)
+            is SettingsView -> if (view.notices != notices) show(Page.SETTINGS, rebuild = true)
             is SetupView -> if (page == Page.SIGN_IN) {
                 val title = getString(R.string.sign_in_title)
                 if (finishingLogin) view.show(title, getString(R.string.sharing_notice), getString(R.string.sign_in_finishing), busy = true)
@@ -447,23 +448,25 @@ class MainActivity : ComponentActivity() {
 
     private fun version() = getString(R.string.version, packageManager.getPackageInfo(packageName, 0).versionName)
 
+    private val notices get() = getSystemService(android.app.NotificationManager::class.java)!!.areNotificationsEnabled()
+
     private fun settings() = listOf(
         R.string.settings_start to listOf(
-            Setting(R.string.assist_key, R.string.assist_key_note, ::explainAssistKey),
-            Setting(R.string.add_widget, R.string.add_widget_note, ::addWidget),
-            Setting(R.string.add_tile, R.string.add_tile_note, ::addTile),
-            Setting(R.string.notice, R.string.notice_note) {
+            Setting(R.string.assist_key, R.string.assist_key_note, R.drawable.next, tap = ::explainAssistKey),
+            Setting(R.string.add_widget, R.string.add_widget_note, R.drawable.add, tap = ::addWidget),
+            Setting(R.string.add_tile, R.string.add_tile_note, R.drawable.add, tap = ::addTile),
+            Setting(R.string.notice, R.string.notice_note, R.drawable.next, if (notices) R.string.on else R.string.off) {
                 if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) noticeSettings()
                 else askNotice.launch(Manifest.permission.POST_NOTIFICATIONS)
             }),
-        R.string.settings_look to listOf(Setting(R.string.cursor_change, R.string.cursor_change_note) { show(Page.CURSOR) }),
+        R.string.settings_look to listOf(Setting(R.string.cursor_change, R.string.cursor_change_note, R.drawable.next) { show(Page.CURSOR) }),
         R.string.settings_account to listOf(
-            Setting(R.string.switch_account, R.string.switch_account_note) { show(Page.HOME); signIn() },
-            Setting(R.string.sign_out, tap = ::signOut)),
+            Setting(R.string.switch_account, R.string.switch_account_note, R.drawable.next) { show(Page.HOME); signIn() },
+            Setting(R.string.sign_out, color = Look.STOP, tap = ::signOut)),
         R.string.settings_more to listOfNotNull(
-            Setting(R.string.replay_setup) { unwrapped = false; show(Page.WELCOME) }
+            Setting(R.string.replay_setup, mark = R.drawable.next) { unwrapped = false; show(Page.WELCOME) }
                 .takeIf { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 },
-            Setting(R.string.join_discord) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }))
+            Setting(R.string.join_discord, mark = R.drawable.external) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }))
 
     private fun noticeSettings() {
         runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }

@@ -29,6 +29,8 @@ internal object Look {
     const val PANEL = 0xff15171d.toInt()
     const val RAISED = 0xff262932.toInt()
     const val INK = 0xff0c0d12.toInt()
+    /** What ends something. */
+    const val STOP = 0xffff7067.toInt()
     const val SIDE = 24
     val glide = PathInterpolator(.2f, 0f, .1f, 1f)
 

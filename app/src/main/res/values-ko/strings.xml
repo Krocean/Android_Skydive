@@ -46,7 +46,7 @@
     <string name="sign_about">Joyride: %1$s. 마이크와 끝내기</string>
     <string name="stop_session">끝내기</string>
     <string name="session_active">Joyride 사용 중</string>
-    <string name="session_note">화면을 만지면 하던 일을 멈춥니다</string>
+    <string name="session_note">화면을 만지면 하던 일을 멈춥니다. 다시 말하면 움직입니다.</string>
     <string name="sign_in_channel">로그인</string>
     <string name="signing_in">ChatGPT에 로그인하는 중…</string>
     <string name="return_to_finish">Joyride로 돌아가면 로그인이 끝납니다. 이 탭은 닫아도 됩니다.</string>
@@ -57,6 +57,11 @@
     <string name="state_listening">듣는 중</string>
     <string name="state_working">일하는 중</string>
     <string name="state_paused">멈춤</string>
+    <string name="muted_note">말로 시키려면 마이크를 켜 주세요.</string>
+    <string name="microphone_on">마이크 켜짐</string>
+    <string name="microphone_off">마이크 꺼짐</string>
+    <string name="on">켜짐</string>
+    <string name="off">꺼짐</string>
     <string name="state_muted">마이크 꺼짐</string>
     <string name="state_offline">다시 잇는 중</string>
     <string name="finder_hint">앱 이름</string>

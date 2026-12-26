@@ -186,11 +186,24 @@ internal class HomeView(context: Context, start: () -> Unit, settings: () -> Uni
         setPadding(context.dp(24), context.dp(12), context.dp(22), context.dp(12))
     }
     private val mic = requireNotNull(context.getDrawable(R.drawable.microphone)).mutate().apply { setBounds(0, 0, context.dp(30), context.dp(30)) }
-    private val corner = ImageButton(context).apply {
+    private val sign = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val signName = context.words("", 13).apply { gravity = Gravity.CENTER; isSingleLine = true }
+    private val corner = LinearLayout(context).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
         filterTouchesWhenObscured = true
-        scaleType = ImageView.ScaleType.FIT_CENTER
         background = context.pressable(Look.PANEL, 28)
+        isFocusable = true
         gives()
+        addView(sign, context.dp(46), context.dp(40))
+        addView(signName, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(7) })
+        for (part in listOf(sign, signName)) part.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        accessibilityDelegate = object : AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
         setOnClickListener { if (live) mute() else cursor() }
     }
     private val dock = LinearLayout(context).apply {
@@ -235,10 +248,11 @@ internal class HomeView(context: Context, start: () -> Unit, settings: () -> Uni
         sayings.visibility = if (live) GONE else VISIBLE
         now.visibility = if (live) VISIBLE else GONE
         if (live) self.setImageBitmap(CursorStyle.of(context).picture(context, context.dp(88)))
-        state.text = if (live) message.ifEmpty { context.getString(R.string.session_active) } else ""
+        state.text = when { !live -> ""; muted == true -> context.getString(R.string.state_muted); else -> message.ifEmpty { context.getString(R.string.session_active) } }
+        stateNote.setText(if (muted == true) R.string.muted_note else R.string.session_note)
         gear.visibility = if (live || pending) INVISIBLE else VISIBLE
 
-        val color = if (live) Look.PANEL else Look.accent(context)
+        val color = if (live) Look.STOP else Look.accent(context)
         button.background = context.pressable(color, 28)
         button.setTextColor(Look.on(color))
         mic.setTint(Look.on(color))
@@ -254,15 +268,18 @@ internal class HomeView(context: Context, start: () -> Unit, settings: () -> Uni
         corner.visibility = if (live && muted == null) GONE else VISIBLE
         corner.isEnabled = live || !pending
         corner.filterTouchesWhenObscured = muted != false || !live
+        val pad = context.dp(if (live) 5 else 0)
+        sign.setPadding(pad, pad, pad, pad)
         if (live) {
-            corner.setPadding(context.dp(33), context.dp(33), context.dp(33), context.dp(33))
-            corner.setImageResource(if (muted == true) R.drawable.microphone_off else R.drawable.microphone)
+            sign.setImageResource(if (muted == true) R.drawable.microphone_off else R.drawable.microphone)
+            signName.setText(if (muted == true) R.string.microphone_off else R.string.microphone_on)
             corner.contentDescription = context.getString(if (muted == true) R.string.unmute_microphone else R.string.mute_microphone)
         } else {
-            corner.setPadding(context.dp(24), context.dp(24), context.dp(24), context.dp(24))
-            corner.setImageBitmap(CursorStyle.of(context).picture(context, context.dp(48)))
+            sign.setImageBitmap(CursorStyle.of(context).picture(context, context.dp(40)))
+            signName.setText(R.string.cursor)
             corner.contentDescription = context.getString(R.string.cursor_change)
         }
+        signName.setTextColor(if (live && muted == true) Look.STOP else Look.QUIET)
         depth.select(levels.indexOf(SkydiveOffer.depth(context)))
         explain()
         // It takes effect with the next session.

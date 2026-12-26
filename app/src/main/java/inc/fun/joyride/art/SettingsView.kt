@@ -6,13 +6,15 @@ import android.text.method.LinkMovementMethod
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.LinearLayout
 import inc.`fun`.joyride.R
 
-/** One line of the settings page: what it is, what it does, and what a tap runs. */
-internal class Setting(val name: Int, val note: Int = 0, val tap: () -> Unit)
+/** One line of the settings page: what it is, what it does, a mark for what a tap leads to or how it stands, and what the tap runs. */
+internal class Setting(val name: Int, val note: Int = 0, val mark: Int = 0, val state: Int = 0, val color: Int = Look.PAPER, val tap: () -> Unit)
 
-internal class SettingsView(context: Context, back: () -> Unit, groups: List<Pair<Int, List<Setting>>>, version: String) : LinearLayout(context) {
+internal class SettingsView(context: Context, back: () -> Unit, groups: List<Pair<Int, List<Setting>>>, version: String,
+    val notices: Boolean = false) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         val edge = context.dp(Look.SIDE)
@@ -36,7 +38,6 @@ internal class SettingsView(context: Context, back: () -> Unit, groups: List<Pai
     }
 
     private fun row(setting: Setting) = LinearLayout(context).apply {
-        orientation = VERTICAL
         gravity = android.view.Gravity.CENTER_VERTICAL
         minimumHeight = context.dp(60)
         setPadding(context.dp(20), context.dp(14), context.dp(20), context.dp(14))
@@ -44,9 +45,18 @@ internal class SettingsView(context: Context, back: () -> Unit, groups: List<Pai
         isFocusable = true
         filterTouchesWhenObscured = true
         val name = context.getString(setting.name)
-        addView(context.words(name, 17, Look.PAPER, 600))
-        if (setting.note != 0) addView(context.words(context.getString(setting.note), 14), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(5) })
-        contentDescription = if (setting.note == 0) name else name + "\n" + context.getString(setting.note)
+        addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(context.words(name, 17, setting.color, 600))
+            if (setting.note != 0) addView(context.words(context.getString(setting.note), 14), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = context.dp(5) })
+        }, LayoutParams(0, WRAP_CONTENT, 1f))
+        if (setting.state != 0) addView(context.words(context.getString(setting.state), 15), LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = context.dp(12) })
+        if (setting.mark != 0) addView(ImageView(context).apply {
+            setImageResource(setting.mark)
+            imageTintList = android.content.res.ColorStateList.valueOf(Look.DIM)
+        }, LayoutParams(context.dp(22), context.dp(22)).apply { marginStart = context.dp(if (setting.state != 0) 4 else 12) })
+        contentDescription = listOf(name, setting.state.takeIf { it != 0 }?.let(context::getString), setting.note.takeIf { it != 0 }?.let(context::getString))
+            .filterNotNull().joinToString("\n")
         accessibilityDelegate = object : AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: android.view.View, info: android.view.accessibility.AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
