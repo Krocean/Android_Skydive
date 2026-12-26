@@ -19,7 +19,7 @@ GitHub 검색 약 50회와 joyride 포크 226개를 견주어 32개 저장소의
 | 휴대폰 안내문(`session.context`) | [freefall](https://github.com/colonelpanic8/freefall), [JoyridePlus](https://github.com/kirankunigiri/JoyridePlus), [skyphone](https://github.com/qybaihe/skyphone) | 실제로 되는 동작만 적어 새로 씀. 서버가 거절하면 안내문 없이 다시 연결 |
 | 추론 강도 고르기 | JoyridePlus | 빠르게·보통·깊게 가운데 고름 |
 | 더 선명한 화면 | [jarvis-arc](https://github.com/TKasperczyk/jarvis-arc), [OpenPhoneUse](https://github.com/joungminsung/OpenPhoneUse) | 960×2080. 상대가 따라오지 못하면 640×1386으로 낮춤 |
-| 홈·최근 앱·앱 찾기 | JoyridePlus, skyphone, [officalyield/joyride](https://github.com/officalyield/joyride) | 단축키로 이어 줌. 앱 찾기 창은 새로 만듦 |
+| 홈·최근 앱·앱 찾기 | JoyridePlus, skyphone, [officalyield/joyride](https://github.com/officalyield/joyride) | 단축키로 이어 줌. 찾기 창 없이 바로 엶 |
 | 실패를 더 정확히 알리기 | skyphone, freefall | 이미 있는 말(`stale_context`, `invalid_command`)만 쓰되 까닭을 바르게 가름 |
 | 건너뛴 뒤 새 화면 바로 보내기 | [auvlo](https://github.com/mariepop13/auvlo) | 키 프레임까지 이어 줌 |
 | 화면을 찍은 순간의 창 번호 붙이기 | [hichang4u/joyride](https://github.com/hichang4u/joyride) | 화소 격자와 함께 붙여, 누를 자리가 그대로인지까지 봄 |
@@ -27,7 +27,7 @@ GitHub 검색 약 50회와 joyride 포크 226개를 견주어 32개 저장소의
 | 스크롤이 움직인 거리 맞추기 | skyphone | 관성을 없애고 끝을 천천히 그음 |
 | 잠깐 끊긴 연결 견디기 | skyphone | 15초까지 기다림 |
 | 끌기와 웹 입력칸의 Enter | JoyridePlus | 새로 씀 |
-| 통화 견디기, 결과 묶어 보내기, 결과의 시각, 가린 화면의 어두운 그림, 확인 창, 글로 시키기, 끌기로 길게 누르기, 자판 피하기 | [mobile-dive](https://github.com/PallavAg/mobile-dive)(Apache-2.0) | 아래에 따로 적음. 코드는 옮기지 않고 새로 씀 |
+| 통화 견디기, 결과 묶어 보내기, 결과의 시각, 가린 화면의 어두운 그림, 확인 물음, 끌기로 길게 누르기, 자판 피하기 | [mobile-dive](https://github.com/PallavAg/mobile-dive)(Apache-2.0) | 아래에 따로 적음. 코드는 옮기지 않고 새로 씀 |
 | 알림의 멈추기·마이크 단추 | JoyridePlus, [arter97/joyride](https://github.com/arter97/joyride) | 넣음 |
 
 연속으로 누르기는 mobilerun-portal에서 필요성을 알았지만 AGPL이라 코드를 옮기지 않고 다른 방법(화소 비교)으로 새로 만들었습니다.
@@ -42,14 +42,13 @@ GitHub 검색 약 50회와 joyride 포크 226개를 견주어 32개 저장소의
 | 서버는 결과가 46개인 메시지와 너무 붙은 메시지를 거절한다 | 결과마다 곧바로 따로 보냄 | 25ms 넘게 띄우고 16개까지 묶음 |
 | 결과에 세션이 시작된 뒤의 마이크로초를 붙인다 | 붙이겠다고 약속만 함 | 그림과 같은 시계로 붙임 |
 | 새 그림이 54초 없으면 서버가 끊는다 | 비밀번호 칸에서 그림이 멈춤 | 15초마다 어두운 그림 |
-| 확인 요청은 사람이 답한다 | 늘 거절 | 허용과 허용 안 함 |
-| 글도 말처럼 받는다 | 보낼 길이 없음 | 상태 글 → 글로 쓰기 |
+| 확인 요청은 사람이 답한다 | 늘 거절 | 한 줄로 묻고 손가락으로 답함 |
 | `drag`와 `release`만 오면 길게 누르기다 | 짧게 눌러 항목이 열림 | 길게 누름 |
 | 자판 위에서 시작한 스크롤은 헛돈다 | 글자가 입력됨 | 자판 위쪽에서 움직임 |
 | 화면 공유를 묻는 동안 연결을 준비한다(두 저장소) | 허락한 뒤에 시작 | 미리 준비 |
 | 끝낼 때 서버에 알린다(esp32) | 모델이 끝낼 때만 | 사용자가 끝낼 때도 |
 
-넣지 않은 것: 대화 기억을 서버와 주고받기(형식이 확인되지 않음), 끊긴 통화 다시 걸기(휴대폰에서 재야 함), 다른 모델과 음성 합성, esp32의 영상·전원 설정(기기가 달라 맞지 않음).
+넣지 않은 것: 글로 시키기(넣었다가 창을 없애면서 뺌), 대화 기억을 서버와 주고받기(형식이 확인되지 않음), 끊긴 통화 다시 걸기(휴대폰에서 재야 함), 다른 모델과 음성 합성, esp32의 영상·전원 설정(기기가 달라 맞지 않음).
 
 ## 가져오지 않은 것
 

@@ -90,7 +90,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
   }
   // The service turns down messages that follow each other too closely, and ones with too many results.
   // The first result leaves at once. Those that come right after it share the next message.
-  const {resultGapMs = 0, resultsAtOnce = 1, typedMs} = pace;
+  const {resultGapMs = 0, resultsAtOnce = 1} = pace;
   const outbox = [];
   let sentAt = -Infinity, later;
   function flush(now = false) {
@@ -152,12 +152,8 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     if (receipt) throw Error('Skydive input already pending');
     validate(text);
     redirect();
+    timeout = deadline();
     const completion = Promise.withResolvers();
-    if (voice) {
-      // What was under way stops until the service has read this. It may never say that it has.
-      timeout = setTimeout(() => { receipt = undefined; completion.resolve(); }, typedMs);
-      timeout.unref();
-    } else timeout = deadline();
     try { submit(text, completion); }
     catch {
       stop();

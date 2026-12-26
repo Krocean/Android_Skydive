@@ -30,7 +30,6 @@
     <string name="unmute_microphone">Unmute microphone</string>
     <string name="microphone_muted">Microphone muted</string>
     <string name="connecting_muted">Connecting with microphone muted…</string>
-    <string name="voice_greeting">"Let's ride!"</string>
     <string name="working">Working</string>
     <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Tap the state at the top of the screen to stop.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
@@ -45,7 +44,7 @@
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
     <string name="start_voice">Start Joyride with voice</string>
-    <string name="sign_about">Joyride: %1$s. Microphone, write and stop.</string>
+    <string name="sign_about">Joyride: %1$s</string>
     <string name="stop_session">Stop Joyride</string>
     <string name="session_active">Joyride is active</string>
     <string name="sign_in_channel">Sign-in</string>
@@ -82,11 +81,7 @@
     <string name="ask_title">Joyride asks before it goes on</string>
     <string name="ask_unnamed">Take the next step on this screen?</string>
     <string name="ask_yes">Allow</string>
-    <string name="ask_no">Don’t allow</string>
-    <string name="write">Write</string>
-    <string name="write_hint">What should I do?</string>
-    <string name="write_send">Send</string>
-    <string name="write_cancel">Cancel</string>
+    <string name="ask_no">No</string>
     <string name="end_failed">ChatGPT ended the session. Start again.</string>
     <string name="end_server">ChatGPT isn’t accepting sessions now. Try again in a moment.</string>
     <string name="end_limit">You’ve used your Skydive limit. Start again once it resets.</string>

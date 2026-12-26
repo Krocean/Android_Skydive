@@ -4,16 +4,12 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.*
-import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
-import inc.`fun`.joyride.R
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** The cursor tip, pulse and injected touch all share the same screen coordinate.
@@ -25,8 +21,6 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     // A visual position only. Input authorization and gesture coordinates belong to the current window.
     private var destination: PointF? = null
     private var available = false
-    private var greeting: SkydiveAnnouncement? = null
-    private var greetingPending = false
     private var connecting = false
     private var style = CursorStyle.of(context)
     private val side get() = (style.size * d).toInt()
@@ -58,7 +52,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
     init {
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        clipChildren = false // Let the greeting's shadow extend beyond the text view.
+        clipChildren = false
         // Touch coordinates and the parked cursor are measured from the left edge.
         layoutDirection = LAYOUT_DIRECTION_LTR
         addView(pulse, (62*d).toInt(), (62*d).toInt())
@@ -90,42 +84,16 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         restyle(CursorStyle.of(context))
     }
 
-    private fun prepareBubble() {
-        if (greeting != null) return
-        greeting = SkydiveAnnouncement(context, GREETING_MS, besideCursor = true).apply {
-            // Keep the moving tip in front. A separate alpha layer would clip the soft shadow.
-            translationZ = -1f
-            forceHasOverlappingRendering(false)
-        }
-        addView(greeting, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
-            rightMargin = (12*d).roundToInt()
-        })
-    }
-
+    /** The cursor rocks until the session is open. */
     fun connecting() {
-        prepareBubble()
         connecting = true
-        greetingPending = true
         showIfReady()
     }
 
-    fun greet() {
-        if (greeting != null && !connecting) return
-        prepareBubble()
+    /** It comes to rest where it is once the user can speak, and steps aside like after any move. */
+    fun ready() {
         connecting = false
-        greetingPending = true
-        if (!available) targetChanged(false) else showIfReady()
-    }
-
-    fun finishConnecting() {
-        connecting = false
-        dismissGreeting()
-        if (!available) targetChanged(false)
-    }
-
-    fun dismissGreeting() {
-        greetingPending = false
-        greeting?.fadeOut()
+        if (!available) targetChanged(false) else { showIfReady(); stepAside() }
     }
 
     fun targetChanged(available: Boolean) {
@@ -135,7 +103,6 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         if (available || connecting) {
             showIfReady()
         } else {
-            greeting?.dismiss()
             cursor.animate().cancel()
             cursor.alpha = 0f
             stopIdle()
@@ -160,19 +127,8 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             cursor.animate().cancel()
             cursor.alpha = 0f
             destination = null
-            if (connecting) greetingPending = true else dismissGreeting()
         }
         showIfReady()
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        super.onLayout(changed, l, t, r, b)
-        val bubble = greeting ?: return
-        if (bubble.visibility == VISIBLE) {
-            // Align the middle of the bubble with Joy's eyes, including wrapped text.
-            val top = (cursor.y + EYES*side - bubble.height / 2f).roundToInt()
-            bubble.offsetTopAndBottom(top - bubble.top)
-        }
     }
 
     private fun showIfReady() {
@@ -184,27 +140,21 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             val startX = width * .38f - cursor.measuredWidth / 2f + cursor.pivotX
             val startY = height / 3f - EYES*side + cursor.pivotY
             move(last?.x ?: startX, last?.y ?: startY, false, 0)
+            stepAside()
         }
-        val bubble = greeting ?: return
         if (!isAttachedToWindow) return
         // Only the wait for a connection moves by itself. Later, a still screen must stay still.
         if (connecting && !rocking.isStarted && ValueAnimator.areAnimatorsEnabled()) rocking.start()
         else if (!connecting && rocking.isStarted) stopIdle()
-        if (!greetingPending) return
-        // onSizeChanged runs after measuring the children. Change the text outside that layout.
-        if (isInLayout) {
-            post { showIfReady() }
-            return
-        }
-        val params = bubble.layoutParams as LayoutParams
-        params.leftMargin = (cursor.x + cursor.width + 8*d).roundToInt()
-        val text = if (connecting) R.string.connecting else R.string.voice_greeting
-        greetingPending = !bubble.show(context.getString(text), persistent = connecting)
     }
 
     // The pointer steps aside once nothing has happened for a while, so the model can read under it.
     // At once: every step of a fade is one more picture to send, and holds up a touch that comes just then.
-    private val rest = Runnable { if (!connecting && greeting?.visibility != VISIBLE) { cursor.animate().cancel(); cursor.alpha = 0f } }
+    private val rest = Runnable { if (!connecting) { cursor.animate().cancel(); cursor.alpha = 0f } }
+    private fun stepAside() {
+        removeCallbacks(rest)
+        postDelayed(rest, REST_MS)
+    }
 
     /** The parts of the screen this view covers now. */
     fun boxes() = buildList {
@@ -226,15 +176,12 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
                 add(RectF(at.x - 5*d, at.y - 5*d, at.x + 5*d, at.y + 5*d))
             }
         }
-        greeting?.takeIf { it.visibility == VISIBLE }?.let { add(RectF(it.x, it.y, it.x + it.width, it.y + it.height)) }
     }
 
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
         if (!available) return
-        removeCallbacks(rest)
-        postDelayed(rest, REST_MS)
+        stepAside()
         if (cursor.alpha < 1f && destination != null) { cursor.animate().cancel(); cursor.alpha = 1f }
-        dismissGreeting()
         move(x, y, press, travelMs)
     }
 
@@ -282,7 +229,6 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     private companion object {
-        const val GREETING_MS = 3_000L
         const val PRESS_MS = 190L
         const val REST_MS = 1_600L
         const val DOT = 13f

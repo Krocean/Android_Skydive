@@ -85,7 +85,7 @@ class PhoneInputTest {
     @Test fun theModelIsToldTheRealPictureSizeAndTheUsersLanguage() {
         val text = SkydiveOffer.guidance(960, 2080, Locale.KOREAN)
         assertTrue(text.startsWith("Screen: 960x2080. Coordinates are pixels in the image."))
-        assertTrue("Write every label to the user in Korean" in text)
+        assertTrue("sentences of plain Korean" in text && "an app name in Korean or English" in text)
         assertTrue(text.toByteArray().size < 32_768)
         assertFalse('$' in text)
     }

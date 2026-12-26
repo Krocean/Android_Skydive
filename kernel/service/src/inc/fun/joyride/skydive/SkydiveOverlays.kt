@@ -32,10 +32,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val pointer = SkydivePointer(ax)
     private val sign = SkydiveSign(ax, topInset, keys, { touched(false) }) { covered() }
     val finder = SkydiveFinder(ax, { touched(true) }) { view ->
-        if (view != null) wm.addView(view, layout(minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(440)), WRAP_CONTENT,
+        if (view != null) wm.addView(view, layout(minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(280)), WRAP_CONTENT,
             FLAG_NOT_TOUCH_MODAL).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = topInset + dp(72)
+            y = topInset + dp(4)
             title = "Joyride app search"
         }) else sheet?.let { if (it.isAttachedToWindow) wm.removeViewImmediate(it) }
         sheet = view
@@ -56,7 +56,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         addView(ink, MATCH_PARENT, MATCH_PARENT)
         addView(pointer, MATCH_PARENT, MATCH_PARENT)
         addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-            .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) })
+            .apply { setMargins(dp(16), topInset + dp(4), dp(16), dp(48)) })
         addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ -> if (oldR > oldL && r - l != oldR - oldL) post { sign.place() } }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.
@@ -88,6 +88,15 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** The user's own controls. The model never presses them. */
     fun holds(point: PointF) = sign.reach().any { it.contains(point.x, point.y) }
 
+    /** A pull from the top or bottom edge goes to Android, whatever the app shows there. One that would start on the
+     * state sign starts beside it. */
+    fun edge(at: PointF): Boolean {
+        if (at.y >= layer.height - dp(20)) return layer.height > 0
+        if (at.y >= topInset) return false
+        sign.reach().firstOrNull { it.contains(at.x, at.y) }?.let { at.x = it.right + dp(8) }
+        return true
+    }
+
     val asking get() = sign.asking
     /** Put a question to the user. Only a finger or a screen reader answers it. False if one is open already. */
     fun ask(question: String, answer: (Boolean) -> Unit) = sign.ask(question, answer)
@@ -118,13 +127,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         sign.show(value.text, value.color)
     }
 
-    fun connected(voice: Boolean) {
-        if (voice) pointer.greet() else pointer.finishConnecting()
-    }
+    fun connected() = pointer.ready()
 
-    fun dismissGreeting() = pointer.dismissGreeting()
-
-    fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
+    fun announce(value: String) = banner.show(value)
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
@@ -133,7 +138,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
             banner.dismiss()
             return true
         }
-        return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
+        return ink.add(params, width, height)
     }
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {

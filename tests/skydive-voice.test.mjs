@@ -97,21 +97,3 @@ test('a service that minds the time gets results without it', async t => {
   await receive(batch);
   assert.deepEqual(sent.map(m => 'timestamp' in m.results[0]), [true, false]);
 });
-
-test('typed words reach a voice call, and silence about them does not end it', async t => {
-  t.mock.timers.enable({apis:['setTimeout', 'Date'], now:1_000_000});
-  const skips = [];
-  const {client, receive, sent, calls} = await call((_, __, skip) => { skips.push(skip); });
-  const said = client.append('Open the calculator');
-  assert.equal(sent[0].type + ' ' + sent[0].source + ' ' + sent[0].text, 'input.text.append typed Open the calculator');
-  await receive(batch);
-  t.mock.timers.tick(timing.transport.typedMs);
-  await said;
-  await receive(batch);
-  assert.deepEqual(skips, [true, false]);
-  assert.deepEqual(calls, ['redirect']);
-  // A late receipt has nothing left to do.
-  await receive({type:'input.accepted', delivery:'inference_transport', client_event_id:sent[0].event_id, submission_id:sent[0].submission_id});
-  t.mock.timers.tick(60_000);
-  assert.deepEqual(calls, ['redirect']);
-});

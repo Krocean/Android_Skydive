@@ -74,6 +74,5 @@ async function receiveNative({type, value, id}) {
     await session.receive(value);
   } else if (type === 'connection') session?.connection(value);
   else if (type === 'interrupt') stream?.redirect({forgetPictures:true});
-  else if (type === 'typed') await session?.append(value).catch(() => {});
 }
 globalThis.pump = () => { receiveNative(JSON.parse(takeMessage())).catch(finish); };

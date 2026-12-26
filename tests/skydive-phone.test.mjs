@@ -222,6 +222,8 @@ test('desktop keys mean their nearest phone action', () => {
   for (const refused of ['cmd+q', 'ctrl+alt+Delete', 'F13', 'cmd+w']) assert.throws(() => key(refused), refused);
   assert.throws(() => phoneKey({type:'computer.hotkey', name:'lock_screen'}, []));
   assert.deepEqual(phoneKey({type:'computer.press', key:'a'}, ['cmd']), {key:'ctrl+a'});
+  const hot = name => phoneKey({type:'computer.hotkey', name}, []).key;
+  assert.deepEqual(['notification_center', 'control_center', 'show_desktop'].map(hot), ['notifications', 'quick_settings', 'launcher']);
 });
 
 test('wheel and wait keep their size', () => {
@@ -238,6 +240,14 @@ test('a question to the user leaves nothing out', () => {
   assert.equal(phoneQuestion({title:'Send?', text:'send?', reason:'New number'}), 'Send? New number');
   assert.equal(phoneQuestion({}), '');
   assert.equal(phoneQuestion({text:'x'.repeat(2000)}).length, 1000);
+});
+
+test('the phone learns which words are a question and must show at once', async () => {
+  const {send, calls} = await phone();
+  const label = text => ({type:'computer.label', text});
+  await send(33, label('설정을 엽니다.'), move(5, 5), click, label('어느 쪽으로 할까요?'));
+  assert.deepEqual(calls.filter(c => c.method === 'skydive_label').map(c => [c.text, c.question]),
+    [['설정을 엽니다.', false], ['어느 쪽으로 할까요?', true]]);
 });
 
 test('marks before the words are for the app, and a question is noticed', () => {

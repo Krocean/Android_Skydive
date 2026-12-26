@@ -124,8 +124,6 @@ internal class SkydivePeer(context: Context, private val task: String, val shots
     fun refresh(ms: Long = 40) { pictures?.refresh(ms) }
 
     fun interrupt() = calls.post("interrupt")
-    /** Something the user wrote. The service takes it like speech. */
-    fun say(text: String) = calls.post("typed", text)
 
     fun setRecording(enabled: Boolean, applied: () -> Unit) {
         scope.launch {

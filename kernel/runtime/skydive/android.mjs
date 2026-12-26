@@ -340,7 +340,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     }
     if (type === 'computer.label') {
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 8192) return {invalid:true};
-      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:say(body.text)}) !== true};
+      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:say(body.text), question:questionAt > -Infinity}) !== true};
     }
     const picture = pictures.get(stamp);
     if (type === 'computer.click' && (body.x != null || body.y != null)) {

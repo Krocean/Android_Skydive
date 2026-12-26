@@ -128,7 +128,8 @@ internal object AppNames {
     }
 }
 
-/** The model opens apps the way it does on a desktop: the search shortcut, a name, Return. */
+/** The model opens apps the way it does on a desktop: the search shortcut, a name, Return. Sent together they
+ * open the app and nothing else is seen. The list only appears when the model stops to look at it. */
 internal class SkydiveFinder(private val context: Context, private val touched: () -> Unit, private val shown: (View?) -> Unit) {
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).roundToInt()
     @Volatile private var apps: List<AppNames.App> = emptyList()
@@ -141,7 +142,10 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         val at = IntArray(2).also(view::getLocationOnScreen)
         return point.x.toInt() in at[0]..at[0] + view.width && point.y.toInt() in at[1]..at[1] + view.height
     }
+    private val timer = android.os.Handler(android.os.Looper.getMainLooper())
     private val expiry = Runnable { close() }
+    private var visible = false
+    private val appear = Runnable { panel?.let { visible = true; draw(it); shown(it) } }
 
     /** Read the names ahead of time, away from the main thread. */
     fun prepare() { if (apps.isEmpty()) apps = runCatching { AppNames.load(context) }.getOrDefault(emptyList()) }
@@ -163,15 +167,16 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
                 setStroke(maxOf(1, dp(1)), 0x55ffffff)
             }
             setPadding(dp(8), dp(6), dp(8), dp(6))
-        }.also { panel = it; shown(it) }
+        }.also { panel = it }
         draw(view)
     }
 
     fun close() {
-        val view = panel ?: return
-        view.removeCallbacks(expiry)
+        if (panel == null) return
+        timer.removeCallbacksAndMessages(null)
         panel = null
-        shown(null)
+        if (visible) shown(null)
+        visible = false
     }
 
     fun type(text: String): Boolean {
@@ -227,15 +232,18 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
     }
 
     private fun draw(view: LinearLayout) {
-        found = AppNames.find(apps, query)
+        found = AppNames.find(apps, query, MOST)
+        timer.removeCallbacksAndMessages(null)
+        timer.postDelayed(expiry, IDLE_MS)
+        if (!visible) { timer.postDelayed(appear, PAUSE_MS); return }
         view.removeAllViews()
         view.addView(TextView(context).apply {
             text = if (query.isEmpty()) context.getString(R.string.finder_hint) else "$query▏"
-            textSize = 20f
+            textSize = 16f
             setTextColor(if (query.isEmpty()) 0xffa6a6b0.toInt() else Color.WHITE)
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = dp(48)
-            setPadding(dp(12), 0, dp(12), 0)
+            minHeight = dp(36)
+            setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         found.forEachIndexed { i, app -> view.addView(row(app.label, app.component?.let {
             runCatching { context.packageManager.getActivityIcon(it) }.getOrNull() }, i == 0) { launch(app) }) }
@@ -244,26 +252,29 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
             view.addView(row(if (address != null) context.getString(R.string.finder_open, query.trim())
                 else context.getString(R.string.finder_web, query.trim()), null, true) { elsewhere() })
         }
-        view.removeCallbacks(expiry)
-        view.postDelayed(expiry, IDLE_MS)
     }
 
     private fun row(label: String, icon: android.graphics.drawable.Drawable?, first: Boolean, tapped: () -> Unit) =
         LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(52)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            minimumHeight = dp(40)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             if (first) background = GradientDrawable().apply { setColor(0xff2a2a33.toInt()); cornerRadius = dp(8).toFloat() }
             if (icon != null) addView(ImageView(context).apply { setImageDrawable(icon) },
-                LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
+                LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(8) })
             addView(TextView(context).apply {
                 text = label
-                textSize = 17f
+                textSize = 15f
                 maxLines = 2
                 setTextColor(Color.WHITE)
             })
             setOnClickListener { tapped() }
         }
 
-    private companion object { const val IDLE_MS = 20_000L }
+    private companion object {
+        const val IDLE_MS = 20_000L
+        /** Longer than the steps of one batch are apart. */
+        const val PAUSE_MS = 700L
+        const val MOST = 3
+    }
 }

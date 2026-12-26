@@ -28,7 +28,6 @@
     <string name="unmute_microphone">마이크 켜기</string>
     <string name="microphone_muted">마이크가 꺼져 있습니다</string>
     <string name="connecting_muted">마이크를 끈 채 연결하는 중…</string>
-    <string name="voice_greeting">말씀하세요</string>
     <string name="working">일하는 중</string>
     <string name="access">사용하는 동안 Joyride가 지금 쓰는 창을 읽고, 대신 누르고 밀고 글을 넣습니다. 화면 공유는 따로 시작합니다. 화면 맨 위의 상태 글을 누르면 끝낼 수 있습니다.</string>
     <string name="meet_joy">포장을 열어 조이를 만나 보세요</string>
@@ -43,7 +42,7 @@
     <string name="still_blocked">아직 막혀 있나요?</string>
     <string name="open_accessibility">접근성 열기</string>
     <string name="start_voice">음성으로 Joyride 시작</string>
-    <string name="sign_about">Joyride: %1$s. 마이크, 글로 쓰기, 끝내기</string>
+    <string name="sign_about">Joyride: %1$s</string>
     <string name="stop_session">끝내기</string>
     <string name="session_active">Joyride 사용 중</string>
     <string name="session_note">화면을 만지면 하던 일을 멈춥니다. 다시 말하면 움직입니다.</string>
@@ -82,11 +81,7 @@
     <string name="ask_title">진행하기 전에 확인합니다</string>
     <string name="ask_unnamed">이 화면에서 다음 단계를 진행할까요?</string>
     <string name="ask_yes">허용</string>
-    <string name="ask_no">허용 안 함</string>
-    <string name="write">글로 쓰기</string>
-    <string name="write_hint">무엇을 할까요?</string>
-    <string name="write_send">보내기</string>
-    <string name="write_cancel">취소</string>
+    <string name="ask_no">아니요</string>
     <string name="end_failed">ChatGPT가 연결을 끝냈습니다. 다시 시작해 주세요.</string>
     <string name="end_server">ChatGPT가 지금 받아 주지 않습니다. 잠시 뒤 다시 시작해 주세요.</string>
     <string name="end_limit">스카이다이브 사용량을 다 썼습니다. 시간이 지나 다시 채워지면 시작해 주세요.</string>

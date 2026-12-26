@@ -26,7 +26,8 @@ const shiftedKeys = Object.fromEntries([..."1234567890-=[]\\;',./`"].map((key, i
 // Named system shortcuts, and the chords that open the same thing on a Mac.
 const phoneHotkeys = new Map([
   ['spotlight','spotlight'], ['launchpad','spotlight'], ['show_desktop','launcher'], ['mission_control','recents'],
-  ['app_expose','recents'], ['app_switcher','recents'], ['home','launcher'], ['back','back'], ['select_all','ctrl+a'], ['undo','ctrl+z'], ['redo','ctrl+shift+z'],
+  ['app_expose','recents'], ['app_switcher','recents'], ['home','launcher'], ['back','back'],
+  ['notification_center','notifications'], ['control_center','quick_settings'], ['select_all','ctrl+a'], ['undo','ctrl+z'], ['redo','ctrl+shift+z'],
   ['copy','ctrl+c'], ['cut','ctrl+x'], ['paste','ctrl+v'],
 ]);
 const phoneSystem = new Map([

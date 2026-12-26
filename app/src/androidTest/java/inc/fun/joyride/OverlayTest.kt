@@ -23,58 +23,45 @@ import kotlin.math.abs
 class OverlayTest {
     companion object { @JvmStatic @get:org.junit.ClassRule val english = inc.`fun`.joyride.English() }
 
-    @Test fun connectionBubblePrecedesTheFirstTargetAndChangesInPlace() {
+    @Test fun onlyTheCursorShowsWhileConnectingAndItStepsAsideOnceReady() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            val shown = CountDownLatch(1)
+            val driver = InstrumentationRegistry.getInstrumentation()
+            val laid = CountDownLatch(1)
             lateinit var pointer: SkydivePointer
-            lateinit var bubble: SkydiveAnnouncement
             scenario.onActivity { activity ->
                 pointer = SkydivePointer(activity)
                 pointer.connecting()
-                bubble = pointer.getChildAt(2) as SkydiveAnnouncement
-                bubble.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    if (bubble.isShown && bubble.width > bubble.paddingLeft + bubble.paddingRight)
-                        shown.countDown()
-                }
+                pointer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> laid.countDown() }
                 activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             }
-            assertTrue(shown.await(3, TimeUnit.SECONDS))
-            val frames = mutableListOf<Bitmap>()
-            val positions = mutableSetOf<List<Float>>()
+            assertTrue(laid.await(3, TimeUnit.SECONDS))
+            val angles = mutableSetOf<Float>()
+            // Joy keeps animating, so don't wait for ActivityScenario's idle check.
             repeat(8) {
-                scenario.onActivity {
-                    val words = bubble.getChildAt(0) as TextView
-                    val joy = pointer.getChildAt(1)
-                    assertTrue(bubble.left > joy.x + joy.width && bubble.right <= pointer.width)
-                    assertEquals(pointer.height / 3f, bubble.y + bubble.height / 2f, 1f)
-                    positions.add(listOf(bubble.x, bubble.y, words.x, words.y, joy.x, joy.y,
-                        bubble.width.toFloat(), bubble.height.toFloat(), words.baseline.toFloat()))
-                    val frame = Bitmap.createBitmap(words.width, words.height, Bitmap.Config.ARGB_8888)
-                    words.draw(Canvas(frame))
-                    frames.add(frame)
+                driver.runOnMainSync {
+                    val cursor = pointer.getChildAt(1)
+                    assertEquals("No words beside the cursor", 2, pointer.childCount)
+                    assertEquals(1f, cursor.alpha, 0f)
+                    assertEquals(pointer.width * .38f, cursor.x + cursor.width / 2f, 1f)
+                    angles.add(cursor.rotation)
                 }
                 Thread.sleep(145)
             }
-            assertEquals(1, positions.size)
-            if (ValueAnimator.areAnimatorsEnabled()) assertTrue(frames.any { !it.sameAs(frames.first()) })
-            scenario.onActivity {
-                val words = bubble.getChildAt(0) as TextView
-                val prefix = words.layout.getPrimaryHorizontal("Connecting".length).toInt() - 1
-                val fixed = frames.map { Bitmap.createBitmap(it, 0, 0, prefix, it.height) }
-                assertTrue(fixed.all { it.sameAs(fixed.first()) })
-                assertEquals("Connecting...", words.text.toString())
-                pointer.targetChanged(false)
-                assertTrue(bubble.isShown)
+            if (ValueAnimator.areAnimatorsEnabled()) assertTrue(angles.size > 1)
+            driver.runOnMainSync {
                 pointer.targetChanged(true)
-                pointer.greet()
-                assertTrue(bubble.isShown)
-                assertEquals("Let's ride!", words.text.toString())
+                pointer.ready()
+                assertEquals("A still screen stays still", 0f, pointer.getChildAt(1).rotation, 0f)
+                assertEquals(1f, pointer.getChildAt(1).alpha, 0f)
             }
-            // The reading interval starts after the persistent connection message.
-            Thread.sleep(2700)
-            scenario.onActivity { assertTrue(bubble.isShown) }
-            Thread.sleep(1000)
-            scenario.onActivity { assertFalse(bubble.isShown) }
+            Thread.sleep(2_000)
+            driver.runOnMainSync {
+                assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
+                pointer.point(100f, 200f, press = true)
+                assertEquals(1f, pointer.getChildAt(1).alpha, 0f)
+                pointer.targetChanged(false)
+                assertEquals(0f, pointer.getChildAt(1).alpha, 0f)
+            }
         }
     }
 
@@ -112,64 +99,6 @@ class OverlayTest {
         assertTrue(below in 1..64)
         assertTrue(below > Color.alpha(bitmap.getPixel(58, 14)))
         bitmap.recycle()
-    }
-
-    @Test fun voiceGreetingWaitsForJoyAndFadesOnTheFirstMove() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            val driver = InstrumentationRegistry.getInstrumentation()
-            val parked = CountDownLatch(1)
-            val hidden = CountDownLatch(1)
-            lateinit var pointer: SkydivePointer
-            lateinit var greeting: SkydiveAnnouncement
-            scenario.onActivity { activity ->
-                pointer = SkydivePointer(activity)
-                activity.addContentView(pointer, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-                pointer.greet()
-                greeting = pointer.getChildAt(2) as SkydiveAnnouncement
-                assertFalse(greeting.isShown)
-                greeting.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    if (greeting.isShown && greeting.width > greeting.paddingLeft + greeting.paddingRight)
-                        parked.countDown()
-                }
-                pointer.targetChanged(true)
-            }
-            assertTrue(parked.await(3, TimeUnit.SECONDS))
-            // Joy keeps animating, so don't wait for ActivityScenario's idle check.
-            driver.runOnMainSync {
-                val cursor = pointer.getChildAt(1)
-                val text = greeting.getChildAt(0) as TextView
-                assertEquals("Let's ride!", text.text.toString())
-                assertEquals(Color.WHITE, text.currentTextColor)
-                assertFalse(greeting.isClickable)
-                assertEquals(pointer.width * .38f, cursor.x + cursor.width / 2f, 1f)
-                assertEquals(pointer.height / 3f, greeting.y + greeting.height / 2f, 1f)
-                assertTrue(greeting.left > cursor.x + cursor.width && greeting.right <= pointer.width)
-                assertTrue(greeting.top < cursor.y + cursor.height / 2 && greeting.bottom > cursor.y)
-                val radius = (greeting.background as SkydiveBubble).cornerRadius
-                if (text.lineCount == 1) assertEquals(greeting.height / 2f, radius, .01f)
-                else assertTrue(radius < greeting.height / 2f)
-                pointer.point(100f, 200f)
-                pointer.point(100f, 200f, press = true)
-                if (ValueAnimator.areAnimatorsEnabled()) assertTrue(greeting.isShown)
-                greeting.postOnAnimation(object : Runnable {
-                    override fun run() {
-                        if (!greeting.isShown) hidden.countDown()
-                        else if (greeting.isAttachedToWindow) greeting.postOnAnimation(this)
-                    }
-                })
-            }
-            assertTrue(hidden.await(3, TimeUnit.SECONDS))
-            driver.runOnMainSync {
-                assertFalse(greeting.isShown)
-                pointer.targetChanged(false)
-                assertEquals(0f, pointer.getChildAt(1).rotation, 0f)
-                pointer.targetChanged(true)
-                pointer.greet()
-                assertFalse(greeting.isShown)
-                assertEquals(3, pointer.childCount)
-                pointer.targetChanged(false)
-            }
-        }
     }
 
     @Test fun cursorPivotsOnTheTouchAndFlipsAtScreenEdges() {
@@ -354,7 +283,7 @@ class OverlayTest {
             }
             assertTrue(laidOut.await(3, TimeUnit.SECONDS))
             scenario.onActivity { activity ->
-                val words = banner.getChildAt(1) as TextView
+                val words = banner.getChildAt(0) as TextView
                 assertTrue(banner.isShown)
                 assertTrue(banner.width in 1..activity.window.decorView.width)
                 // An answer may take nine lines now. Five cut off longer ones.

@@ -46,6 +46,9 @@ class SkydiveForeground : android.app.Service() {
         private const val WORKING_MS = 6_000L
         private const val POINT_MS = 24L
         private const val SAID_MS = 1_500L
+        private const val TELL_MS = 400L
+        /** Keys that leave the app search for another place. */
+        private val SYSTEM = setOf("spotlight", "launcher", "recents", "notifications", "quick_settings")
         private const val SEEN_MS = 150L
         private const val PAUSED_MS = 2_500L
     }
@@ -157,11 +160,6 @@ class SkydiveForeground : android.app.Service() {
                 override val muted get() = this@SkydiveForeground.muted
                 override fun mute(value: Boolean) = setMicrophoneMuted(value)
                 override fun stop() = end()
-                override fun write(text: String) {
-                    usedAt = now()
-                    peer?.say(text)
-                    show(SkydiveOverlays.State.WORKING, WORKING_MS)
-                }
             })
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
                 .also { it.lost = { interruptInput() } }
@@ -210,7 +208,7 @@ class SkydiveForeground : android.app.Service() {
     fun connected(voice: Boolean) {
         if (active !== this) return
         main.removeCallbacks(deadline)
-        controls?.connected(voice)
+        controls?.connected()
         if (voice) microphone?.connect() else MainActivity.update(getString(R.string.working))
         observe()
         settleState()
@@ -393,6 +391,7 @@ class SkydiveForeground : android.app.Service() {
     fun interruptInput(search: Boolean = false) {
         if (active !== this) return
         if (!search) controls?.finder?.close() // The user may be choosing an app in it.
+        controls?.withdraw() // A finger beside a question is a no.
         copied = false
         usedAt = now()
         renew(touched = true)
@@ -448,7 +447,7 @@ class SkydiveForeground : android.app.Service() {
             return done(true)
         }
         val input = method != "skydive_label" && method != "skydive_ink" && method != "skydive_cursor"
-        if (input) { main.removeCallbacks(begun); main.postDelayed(begun, POINT_MS) }
+        if (input) { main.removeCallbacks(telling); main.removeCallbacks(begun); main.postDelayed(begun, POINT_MS) }
         val job = scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
             val reply = try { perform(method, p) }
                 catch (_: CancellationException) { Reply.STALE }
@@ -473,6 +472,8 @@ class SkydiveForeground : android.app.Service() {
     private var aim: PointF? = null
     private val pointing = Runnable { aim?.let { controls?.point(it.x, it.y, false) } }
 
+    private val telling = Runnable { controls?.announce(said) }
+
     private suspend fun perform(method: String, p: JSONObject): Reply {
         spot = null
         if (p.has("x")) main.removeCallbacks(pointing)
@@ -483,8 +484,11 @@ class SkydiveForeground : android.app.Service() {
         if (w == 0) return Reply.STALE
         if (method == "skydive_label") {
             val words = p.getString("text")
-            if (controls?.announce(words) != true) return Reply.STALE
+            if (controls == null || words.isBlank()) return Reply.STALE
             said = words.trim()
+            // Words that a step follows only describe it, and the user can see that for themselves.
+            main.removeCallbacks(telling)
+            if (p.optBoolean("question")) telling.run() else main.postDelayed(telling, TELL_MS)
             main.removeCallbacks(settle)
             main.postDelayed(settle, SAID_MS) // An answer usually ends the work.
             return Reply.DONE
@@ -493,7 +497,7 @@ class SkydiveForeground : android.app.Service() {
         val shot = shots[p.optLong("picture", -1)]
         val hand = gesture!!
         when (method) {
-            "skydive_ink" -> return if (scene?.target?.id == seen.target.id && controls?.draw(p, w, h) == true) Reply.DONE else Reply.STALE
+            "skydive_ink" -> { if (p.optBoolean("clear")) main.removeCallbacks(telling); return if (scene?.target?.id == seen.target.id && controls?.draw(p, w, h) == true) Reply.DONE else Reply.STALE }
             "skydive_cursor" -> {
                 aim = at
                 main.removeCallbacks(pointing)
@@ -503,7 +507,9 @@ class SkydiveForeground : android.app.Service() {
             "drag" -> {
                 val id = p.optLong("gesture_id", -1)
                 return when (p.optString("phase")) {
-                    "down" -> standing(seen, shot, at!!) ?: mine(seen, at) ?: input(at) { hand.down(id, at.x, at.y) }
+                    // The clock and the time shared change all the time. A pull from there does not depend on them.
+                    "down" -> (if (controls?.edge(at!!) == true) { back() ?: return away(); null } else standing(seen, shot, at!!)) ?:
+                        mine(seen, at!!) ?: input(at) { hand.down(id, at.x, at.y) }
                     "move" -> input(null) { hand.move(id, at!!.x, at.y) }
                     "up" -> input(null) { hand.up(id) }
                     else -> Reply.FAILED
@@ -531,7 +537,6 @@ class SkydiveForeground : android.app.Service() {
         }
         // Keys and wheel turns go to whatever the model's own input has led to.
         if (seen.chain != chain) return Reply.STALE
-        controls?.dismissGreeting()
         back() ?: return away()
         if (seen.chain != chain) return Reply.STALE
         if (method == "skydive_scroll") {
@@ -549,7 +554,7 @@ class SkydiveForeground : android.app.Service() {
         val text = if (method == "type_text") p.getString("text") else null
         val key = if (method == "press_key") p.getString("key").lowercase() else null
         val finder = controls!!.finder
-        if (finder.open && key != "spotlight" && key != "launcher" && key != "recents") {
+        if (finder.open && key !in SYSTEM) {
             val reply = if (text != null) (if (finder.type(text)) Reply.DONE else Reply.FAILED) else finder.key(key!!)
             noted(true)
             peer?.refresh()
@@ -559,6 +564,8 @@ class SkydiveForeground : android.app.Service() {
             "back" -> return global(AccessibilityService.GLOBAL_ACTION_BACK)
             "launcher" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_HOME) }
             "recents" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_RECENTS) }
+            "notifications" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS) }
+            "quick_settings" -> { finder.close(); return global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS) }
             "spotlight" -> { finder.show(); noted(false); peer?.refresh(); return Reply.DONE }
             "address" -> {
                 val bar = withContext(eyes) { ax.addressBar() } ?: return Reply.FAILED
