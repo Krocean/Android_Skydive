@@ -17,7 +17,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
     private val words = TextView(context).apply {
         maxLines = 9
         // Korean breaks between words, not in the middle of one.
-        breakStrategy = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
+        breakStrategy = LineBreaker.BREAK_STRATEGY_BALANCED
         lineBreakWordStyle = LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
         ellipsize = TextUtils.TruncateAt.END
         textSize = SkydiveBubble.TEXT_SIZE

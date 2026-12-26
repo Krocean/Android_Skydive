@@ -13,7 +13,8 @@ android {
         targetSdk = 37
         versionCode = 29
         versionName = "0.2.0"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        // The phone this is for runs 64-bit code only.
+        ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     sourceSets.named("main") {
