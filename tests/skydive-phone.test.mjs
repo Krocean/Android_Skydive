@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openSkydive} from '../kernel/runtime/skydive/android.mjs';
-import {phoneKey, phonePause, phoneScroll} from '../kernel/runtime/skydive/phone.mjs';
+import {phoneKey, phonePause, phoneQuestion, phoneScroll, phoneWords} from '../kernel/runtime/skydive/phone.mjs';
 
 // A phone that compares each command with its picture, as Android does.
 async function phone(answer = () => true) {
@@ -49,17 +49,96 @@ test('a refused step stops what was built on it, with the reason', async () => {
 
 test('nothing is pressed after a command this phone does not know', async () => {
   // A command that asks for leave must not be passed over on the way to what it was about.
-  for (const type of ['computer.confirm', 'computer.something_new']) {
-    const {send, calls, failures} = await phone();
-    assert.deepEqual(await send(33, move(5, 5), {type, text:'Send it?'}, click, press('Return')),
-      ['succeeded', 'failed:invalid_command', 'skipped:stale_context', 'skipped:stale_context']);
-    assert.deepEqual(calls.filter(c => ['click', 'press_key'].includes(c.method)), []);
-    assert.equal(failures.length, 0);
-  }
+  const strange = await phone();
+  assert.deepEqual(await strange.send(33, move(5, 5), {type:'computer.something_new', text:'Send it?'}, click, press('Return')),
+    ['succeeded', 'failed:invalid_command', 'skipped:stale_context', 'skipped:stale_context']);
+  assert.deepEqual(strange.calls.filter(c => ['click', 'press_key'].includes(c.method)), []);
+  assert.equal(strange.failures.length, 0);
   // A drawing that cannot be shown changes nothing for the press after it.
   const {send, calls} = await phone();
   assert.deepEqual(await send(33, move(5, 5), {type:'computer.ink', tool:'brush'}, click), ['succeeded', 'failed:invalid_command', 'succeeded']);
   assert.equal(calls.filter(c => c.method === 'click').length, 1);
+});
+
+test('a step that needs leave waits for the user, and a no stops what follows', async () => {
+  const pay = {type:'computer.confirm', title:'Pay', message:'12,000 won\nto the shop'};
+  const yes = await phone();
+  assert.deepEqual(await yes.send(33, move(5, 5), pay, click), Array(3).fill('succeeded'));
+  assert.deepEqual(yes.calls.map(c => c.method), ['skydive_cursor', 'skydive_confirm', 'click']);
+  assert.equal(yes.calls[1].text, 'Pay. 12,000 won to the shop');
+  const no = await phone(method => method !== 'skydive_confirm');
+  assert.deepEqual(await no.send(33, move(5, 5), pay, click), ['succeeded', 'failed:execution_failed', 'skipped:stale_context']);
+  assert.deepEqual(no.calls.map(c => c.method), ['skydive_cursor', 'skydive_confirm']);
+  assert.equal(no.failures.length, 0);
+});
+
+test('a withdrawn question is a no, and does not wait behind itself', async () => {
+  for (const type of ['computer.confirm.cancel', 'computer.stop']) {
+    let answer;
+    const {send, calls} = await phone((method, params) => method !== 'skydive_confirm' ? true
+      : params.cancel ? (answer(false), true) : new Promise(resolve => { answer = resolve; }));
+    const asked = send(33, move(5, 5), {type:'computer.confirm', text:'Send?'}, click);
+    while (!answer) await new Promise(resolve => setImmediate(resolve));
+    const withdrawn = await send(33, {type});
+    // The answer to a stop waits for the step it stopped.
+    if (type !== 'computer.stop') assert.deepEqual(withdrawn, ['succeeded']);
+    assert.deepEqual(await asked, ['succeeded', 'failed:execution_failed', 'skipped:stale_context']);
+    assert.equal(calls.filter(c => c.method === 'click').length, 0);
+  }
+});
+
+test('a refused safety check drops the plan and keeps the call', async () => {
+  const {stream, send, calls, failures} = await phone();
+  await stream.receive({type:'computer.safety.started', check_id:'check'});
+  assert.deepEqual(await send(33, move(5, 5), click), Array(2).fill('skipped:stale_context'));
+  await stream.receive({type:'computer.safety.finished', check_id:'check', outcome:'blocked'});
+  assert.deepEqual(calls.map(c => c.method), ['skydive_blocked']);
+  assert.deepEqual(await send(33, move(5, 5), click), Array(2).fill('succeeded'));
+  assert.equal(failures.length, 0);
+});
+
+test('a command sent twice is done once and answered twice', async () => {
+  const {stream, calls} = await phone();
+  const results = [];
+  const updates = [{op:'ready', command_id:'same', input_video_capture_ntp_ms:33, command:text('a')}];
+  for (const batch_seq of [0, 1]) await stream.receive({type:'computer.commands', batch_seq, updates}, r => results.push(r));
+  assert.deepEqual(results, Array(2).fill({command_id:'same', status:'succeeded'}));
+  assert.equal(calls.length, 1);
+});
+
+test('an update that makes no sense is answered, and nothing is built on it', async () => {
+  const {stream, send, calls, failures} = await phone();
+  const results = [];
+  const ready = (command_id, command) => ({op:'ready', command_id, input_video_capture_ntp_ms:33, command});
+  await stream.receive({type:'computer.commands', batch_seq:0, updates:[ready('a', move(5, 5)), ready('b'), ready('c', click),
+    {op:'later', command_id:'d'}, null, ready(7, click)]}, r => results.push([r.command_id, r.status]));
+  assert.deepEqual(results, [['a', 'succeeded'], ['b', 'failed'], ['c', 'skipped']]);
+  await stream.receive({type:'computer.commands', batch_seq:1, updates:'none'});
+  await stream.receive({type:'computer.commands', batch_seq:9, updates:[ready('e', move(6, 6)), ready('f', click)]}, r => results.push(r.status));
+  assert.deepEqual(results.slice(3), ['succeeded', 'succeeded']);
+  assert.deepEqual(calls.map(c => c.method), ['skydive_cursor', 'skydive_cursor', 'click']);
+  assert.equal(failures.length, 0);
+});
+
+test('nobody is cut off by a hang-up right after a question', async t => {
+  t.mock.timers.enable({apis:['Date'], now:1_000_000});
+  const {send, calls} = await phone();
+  const ask = value => ({type:'computer.ink', tool:'text1', points:['5,5'], text:value});
+  assert.deepEqual(await send(33, ask('[help] Which one?'), {type:'computer.hangup'}), ['succeeded', 'failed:execution_failed']);
+  assert.equal(calls[0].text, 'Which one?');
+  t.mock.timers.tick(4_000); // Long enough to have heard an answer.
+  assert.deepEqual(await send(33, {type:'computer.hangup'}), ['succeeded']);
+  const done = await phone();
+  assert.deepEqual(await done.send(33, ask('[done] Sent.'), {type:'computer.hangup'}), ['succeeded', 'succeeded']);
+  assert.equal(done.calls[0].text, 'Sent.');
+});
+
+test('a click may name its own place', async () => {
+  const {send, calls} = await phone();
+  assert.deepEqual(await send(33, {type:'computer.click', button:'left', x:{absolute:40}, y:{absolute:50}}, {type:'computer.scroll', dx:0, dy:-9}),
+    ['succeeded', 'succeeded']);
+  assert.deepEqual(calls.map(c => [c.method, c.x, c.y]), [['click', 40, 50], ['skydive_scroll', 40, 50]]);
+  assert.deepEqual(await send(33, {type:'computer.click', button:'left', x:4000, y:50}), ['failed:invalid_command']);
 });
 
 test('a double click is one command and one gesture', async () => {
@@ -152,4 +231,17 @@ test('wheel and wait keep their size', () => {
   assert.equal(phonePause({type:'computer.wait', timestamp:12.5}, () => 12_000), 500);
   assert.equal(phonePause({type:'computer.wait', timestamp:11}, () => 12_000), 0);
   assert.throws(() => phonePause({type:'computer.sleep', ms:90_000}, () => 0));
+});
+
+test('a question to the user leaves nothing out', () => {
+  assert.equal(phoneQuestion({title:'Pay', message:'12,000 won\n to the shop', detail:'Card 6411'}), 'Pay. 12,000 won to the shop. Card 6411');
+  assert.equal(phoneQuestion({title:'Send?', text:'send?', reason:'New number'}), 'Send? New number');
+  assert.equal(phoneQuestion({}), '');
+  assert.equal(phoneQuestion({text:'x'.repeat(2000)}).length, 1000);
+});
+
+test('marks before the words are for the app, and a question is noticed', () => {
+  assert.deepEqual(phoneWords('[done] Sent.'), {text:'Sent.', question:false});
+  assert.deepEqual(phoneWords('[help] Which one'), {text:'Which one', question:true});
+  assert.deepEqual(phoneWords('어느 쪽으로 할까요?'), {text:'어느 쪽으로 할까요?', question:true});
 });

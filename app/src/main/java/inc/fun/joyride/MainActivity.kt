@@ -32,6 +32,7 @@ import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.skydive.CursorStyle
 import inc.`fun`.joyride.skydive.SkydiveForeground
+import inc.`fun`.joyride.skydive.SkydivePeer
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -521,6 +522,7 @@ class MainActivity : ComponentActivity() {
             manager.createScreenCaptureIntent()
         }
         startActivityForResult(prompt, SCREEN)
+        SkydivePeer.prepare(this)
     }
 
     override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
@@ -541,7 +543,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
+        if (code != SCREEN) return
+        if (result != RESULT_OK || !pendingStart) SkydivePeer.discard()
+        if (!pendingStart) return
         pendingStart = false
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout)

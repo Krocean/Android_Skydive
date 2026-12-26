@@ -43,7 +43,7 @@
     <string name="still_blocked">아직 막혀 있나요?</string>
     <string name="open_accessibility">접근성 열기</string>
     <string name="start_voice">음성으로 Joyride 시작</string>
-    <string name="sign_about">Joyride: %1$s. 마이크와 끝내기</string>
+    <string name="sign_about">Joyride: %1$s. 마이크, 글로 쓰기, 끝내기</string>
     <string name="stop_session">끝내기</string>
     <string name="session_active">Joyride 사용 중</string>
     <string name="session_note">화면을 만지면 하던 일을 멈춥니다. 다시 말하면 움직입니다.</string>
@@ -51,7 +51,7 @@
     <string name="signing_in">ChatGPT에 로그인하는 중…</string>
     <string name="return_to_finish">Joyride로 돌아가면 로그인이 끝납니다. 이 탭은 닫아도 됩니다.</string>
     <string name="login_cancelled">로그인이 끝나지 않았습니다. Joyride로 돌아가 다시 시도해 주세요.</string>
-    <string name="pill_timeout">한 번에 쓸 수 있는 10분이 지났습니다. 다시 시작하면 이어서 쓸 수 있습니다.</string>
+    <string name="pill_timeout">한 번에 쓸 수 있는 30분이 지났습니다. 다시 시작하면 이어서 쓸 수 있습니다.</string>
 
     <string name="state_connecting">연결 중</string>
     <string name="state_listening">듣는 중</string>
@@ -75,6 +75,18 @@
     <string name="end_start">화면 공유를 시작하지 못했습니다. 다시 시작해 주세요.</string>
     <string name="end_video">화면을 보내지 못했습니다. 다시 시작해 주세요.</string>
     <string name="end_microphone">마이크를 바꾸지 못했습니다. 다른 앱이 마이크를 쓰는지 확인하고 다시 시작해 주세요.</string>
+    <string name="end_closed">ChatGPT 쪽에서 연결을 닫았습니다. 다시 시작하면 이어서 쓸 수 있습니다.</string>
+    <string name="end_idle">3분 동안 쓰지 않아 마이크와 화면 공유를 껐습니다.</string>
+    <string name="state_asking">확인 필요</string>
+    <string name="step_blocked">OpenAI의 안전 검사가 이 동작을 막았습니다. 다른 일은 시킬 수 있습니다.</string>
+    <string name="ask_title">진행하기 전에 확인합니다</string>
+    <string name="ask_unnamed">이 화면에서 다음 단계를 진행할까요?</string>
+    <string name="ask_yes">허용</string>
+    <string name="ask_no">허용 안 함</string>
+    <string name="write">글로 쓰기</string>
+    <string name="write_hint">무엇을 할까요?</string>
+    <string name="write_send">보내기</string>
+    <string name="write_cancel">취소</string>
     <string name="end_failed">ChatGPT가 연결을 끝냈습니다. 다시 시작해 주세요.</string>
     <string name="end_server">ChatGPT가 지금 받아 주지 않습니다. 잠시 뒤 다시 시작해 주세요.</string>
     <string name="end_limit">스카이다이브 사용량을 다 썼습니다. 시간이 지나 다시 채워지면 시작해 주세요.</string>

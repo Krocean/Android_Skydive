@@ -64,6 +64,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     private inner class Touch(val id: Long, var x: Float, var y: Float) {
         var stroke = StrokeDescription(at(x, y), 0, 16, true)
         var movedAt = 0L
+        val since = SystemClock.uptimeMillis()
         val expiry = Runnable { if (held === this) cancel() }
     }
 
@@ -159,8 +160,11 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     suspend fun up(id: Long): Boolean {
         val touch = held?.takeIf { it.id == id } ?: return false
-        // A finger that lifts while moving throws what it holds.
-        val rest = STILL_MS - (SystemClock.uptimeMillis() - touch.movedAt)
+        // A finger that lifts while moving throws what it holds. One that never moved is a press and hold,
+        // or the model would have clicked. Lifted at once it would open what it was meant to pick.
+        val now = SystemClock.uptimeMillis()
+        val rest = if (touch.movedAt == 0L) ViewConfiguration.getLongPressTimeout() + 300L - (now - touch.since)
+            else STILL_MS - (now - touch.movedAt)
         if (rest > 0) delay(rest)
         if (held !== touch) return false
         clear(touch)

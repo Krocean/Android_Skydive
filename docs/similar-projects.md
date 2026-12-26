@@ -27,9 +27,29 @@ GitHub 검색 약 50회와 joyride 포크 226개를 견주어 32개 저장소의
 | 스크롤이 움직인 거리 맞추기 | skyphone | 관성을 없애고 끝을 천천히 그음 |
 | 잠깐 끊긴 연결 견디기 | skyphone | 15초까지 기다림 |
 | 끌기와 웹 입력칸의 Enter | JoyridePlus | 새로 씀 |
+| 통화 견디기, 결과 묶어 보내기, 결과의 시각, 가린 화면의 어두운 그림, 확인 창, 글로 시키기, 끌기로 길게 누르기, 자판 피하기 | [mobile-dive](https://github.com/PallavAg/mobile-dive)(Apache-2.0) | 아래에 따로 적음. 코드는 옮기지 않고 새로 씀 |
 | 알림의 멈추기·마이크 단추 | JoyridePlus, [arter97/joyride](https://github.com/arter97/joyride) | 넣음 |
 
 연속으로 누르기는 mobilerun-portal에서 필요성을 알았지만 AGPL이라 코드를 옮기지 않고 다른 방법(화소 비교)으로 새로 만들었습니다.
+
+## Mobile Dive와 openai-live-esp32
+
+2026-12-26에 두 저장소의 코드를 처음부터 끝까지 다시 읽었습니다. [Mobile Dive](https://mobile-dive.web.app/)는 같은 서버를 쓰는 iOS 앱이고 실통화 기록(`Docs/Checks.md`)을 남겼습니다. [openai-live-esp32](https://github.com/openai/openai-live-esp32)는 OpenAI가 공개 실시간 API를 작은 기기에 붙인 예제입니다. 둘 다 Apache-2.0이고, 코드는 옮기지 않았습니다.
+
+| 배운 것 | 전에는 | 이제 |
+| --- | --- | --- |
+| 통화 중 오류는 대개 메시지 하나를 거절하는 뜻이다 | 오류 하나에 끝남 | 묶음만 버리고 이어 감 |
+| 서버는 결과가 46개인 메시지와 너무 붙은 메시지를 거절한다 | 결과마다 곧바로 따로 보냄 | 25ms 넘게 띄우고 16개까지 묶음 |
+| 결과에 세션이 시작된 뒤의 마이크로초를 붙인다 | 붙이겠다고 약속만 함 | 그림과 같은 시계로 붙임 |
+| 새 그림이 54초 없으면 서버가 끊는다 | 비밀번호 칸에서 그림이 멈춤 | 15초마다 어두운 그림 |
+| 확인 요청은 사람이 답한다 | 늘 거절 | 허용과 허용 안 함 |
+| 글도 말처럼 받는다 | 보낼 길이 없음 | 상태 글 → 글로 쓰기 |
+| `drag`와 `release`만 오면 길게 누르기다 | 짧게 눌러 항목이 열림 | 길게 누름 |
+| 자판 위에서 시작한 스크롤은 헛돈다 | 글자가 입력됨 | 자판 위쪽에서 움직임 |
+| 화면 공유를 묻는 동안 연결을 준비한다(두 저장소) | 허락한 뒤에 시작 | 미리 준비 |
+| 끝낼 때 서버에 알린다(esp32) | 모델이 끝낼 때만 | 사용자가 끝낼 때도 |
+
+넣지 않은 것: 대화 기억을 서버와 주고받기(형식이 확인되지 않음), 끊긴 통화 다시 걸기(휴대폰에서 재야 함), 다른 모델과 음성 합성, esp32의 영상·전원 설정(기기가 달라 맞지 않음).
 
 ## 가져오지 않은 것
 
@@ -54,6 +74,7 @@ GitHub 검색 약 50회와 joyride 포크 226개를 견주어 32개 저장소의
 | TKasperczyk/jarvis-arc, aezizhu/skydive-reverse-engineering, leezhuuuuu/Skydive-Research | MIT | 규약 분석 문서 |
 | LarryWg/freedive, PycKamil/skyfall, OpenGCUA/SkyBridge | MIT | 다른 모델이나 다른 규약. 대강만 봄 |
 | JuanQuenga/skydive-ios, PallavAg/mobile-dive | Apache-2.0 | iOS |
+| openai/openai-live-esp32 | Apache-2.0 | 공개 실시간 API 예제 |
 | chongyangzhang92-hub/codex-go, ybblab/Droidance | Apache-2.0 | joyride에서 나옴 |
 | MiG-NJU/MiniSkydive, nanocodexyz/nanocode, wr-web/openskydive | Apache-2.0 | 다른 모델이나 다른 규약. 대강만 봄 |
 | droidrun/mobilerun-portal, ccch1mneyyy/dsh-Go, ManiraM-1/spacejump | AGPL-3.0 | 독립 |

@@ -16,7 +16,7 @@ internal class SkydiveCalls(
     private val activate: () -> Unit, private val end: (Outcome) -> Unit,
     private val dispatch: (String, JSONObject, (Any) -> Unit) -> Unit,
 ) : AutoCloseable {
-    enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED, OFFER_REFUSED, LINK_LOST, TIMED_OUT }
+    enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED, OFFER_REFUSED, LINK_LOST, TIMED_OUT, CLOSED }
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val main = Handler(Looper.getMainLooper())
@@ -33,6 +33,8 @@ internal class SkydiveCalls(
                 js = engine
                 engine.function("randomUUID") { UUID.randomUUID().toString() }
                 engine.function("takeMessage") { current }
+                // Names only. See plainName in session.mjs.
+                engine.function("noteEvent") { android.util.Log.i("Joyride", "Service: " + (it[0] as String).take(60)); Unit }
                 engine.function("phoneClock") { clock.elapsedMs() }
                 engine.function("utf8Size") { (it[0] as String).toByteArray().size }
                 engine.function("activate") { if (!closed) main.post(activate); Unit }
@@ -43,6 +45,7 @@ internal class SkydiveCalls(
                         args.getOrNull(3) == "SKYDIVE_OFFER" -> Outcome.OFFER_REFUSED
                         args.getOrNull(3) == "SKYDIVE_LINK" -> Outcome.LINK_LOST
                         args.getOrNull(3) == "SKYDIVE_TIMEOUT" -> Outcome.TIMED_OUT
+                        args.getOrNull(3) == "SKYDIVE_CLOSED" -> Outcome.CLOSED
                         args[0] == true -> Outcome.FAILED
                         else -> Outcome.FINISHED
                     }

@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.view.WindowManager.LayoutParams.*
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import inc.`fun`.joyride.R
 import kotlin.math.abs
@@ -28,10 +29,12 @@ internal interface SessionKeys {
     val muted: Boolean?
     fun mute(value: Boolean)
     fun stop()
+    /** Tell the model something without speaking. */
+    fun write(text: String)
 }
 
-/** Says in the status bar what Joyride is doing. A tap opens the two things a user may want at once:
- * the microphone and the end. Only a real finger or a screen reader can press them, never the model. */
+/** Says in the status bar what Joyride is doing. A tap opens what a user may want at once: the microphone,
+ * a line to write and the end. It also puts the model's questions to the user. Only a real finger or a screen reader can press them, never the model. */
 internal class SkydiveSign(private val ax: AccessibilityService, private val topInset: Int, private val keys: SessionKeys?,
     private val touched: () -> Unit, private val moved: () -> Unit) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
@@ -54,10 +57,10 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
 
     // Injected touches carry no device. These windows are above the one that watches for real fingers,
     // so they must say themselves that one has landed.
-    private abstract inner class Finger(context: Context) : FrameLayout(context) {
+    private abstract inner class Finger(context: Context, private val stops: Boolean = true) : FrameLayout(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (event.deviceId <= 0) return true
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) touched()
+            if (stops && event.actionMasked == MotionEvent.ACTION_DOWN) touched()
             return super.dispatchTouchEvent(event)
         }
     }
@@ -141,7 +144,14 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
             keys.muted?.let { muted ->
                 addView(key(if (muted) R.string.unmute_microphone else R.string.mute_microphone, Color.WHITE) { keys.mute(!muted) })
             }
+            if (keys.muted != null) addView(key(R.string.write, Color.WHITE) { write() })
             addView(key(R.string.stop, 0xffff9a8f.toInt()) { keys.stop() })
+            // With large text the keys do not fit next to each other, and the last one ends the session.
+            measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            if (measuredWidth > wm.maximumWindowMetrics.bounds.width() - dp(24)) {
+                orientation = LinearLayout.VERTICAL
+                for (i in 0 until childCount) getChildAt(i).layoutParams.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+            }
         }
         val view = object : Finger(ax) {
             override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -162,15 +172,161 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
         view.postDelayed(expiry, OPEN_MS)
     }
 
+    private fun pane() = GradientDrawable().apply {
+        setColor(PANEL)
+        cornerRadius = dp(14).toFloat()
+        setStroke(maxOf(1, dp(1)), 0x55ffffff)
+    }
+    /** Two keys side by side. The second one goes on. */
+    private fun LinearLayout.pair(no: TextView, yes: TextView) = listOf(no to 0xff2a2a33.toInt(), yes to 0xff7ee2a8.toInt()).forEach { (key, color) ->
+        key.background = GradientDrawable().apply { setColor(color); cornerRadius = dp(10).toFloat() }
+        addView(key, LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+    }
+    private fun wide() = minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(440))
+
+    private var question: View? = null
+    private var answer: ((Boolean) -> Unit)? = null
+    val asking get() = question != null
+    /** Whether a finger there answers the question. Android tells an app where its own windows were touched. */
+    fun answers(x: Float, y: Float) = places(question).any { it.contains(x, y) }
+    private val silence = Runnable { settle(false) }
+
+    fun ask(text: String, answer: (Boolean) -> Unit): Boolean {
+        if (question != null || keys == null) { answer(false); return false }
+        shut()
+        // The model waits for this very finger. Its plan goes on from there.
+        val view = object : Finger(ax, stops = false) {}.apply {
+            addView(LinearLayout(ax).apply {
+                orientation = LinearLayout.VERTICAL
+                background = pane()
+                setPadding(dp(8), dp(16), dp(8), dp(8))
+                addView(TextView(ax).apply {
+                    setText(R.string.ask_title)
+                    textSize = 14f
+                    setTextColor(0xffa6a6b0.toInt())
+                    setPadding(dp(12), 0, dp(12), dp(4))
+                })
+                // Nobody should allow something without being able to read all of it.
+                addView(object : ScrollView(ax) {
+                    override fun onMeasure(width: Int, height: Int) = super.onMeasure(width,
+                        View.MeasureSpec.makeMeasureSpec(wm.maximumWindowMetrics.bounds.height() * 2 / 5, View.MeasureSpec.AT_MOST))
+                }.apply {
+                    isScrollbarFadingEnabled = false
+                    addView(TextView(ax).apply {
+                        this.text = text
+                        textSize = 18f
+                        setTextColor(Color.WHITE)
+                        setPadding(dp(12), 0, dp(12), dp(12))
+                    })
+                })
+                addView(LinearLayout(ax).apply {
+                    pair(key(R.string.ask_no, Color.WHITE) { settle(false) }, key(R.string.ask_yes, PANEL) { settle(true) })
+                })
+            })
+            accessibilityPaneTitle = ax.getString(R.string.ask_title)
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> moved() }
+        }
+        question = view
+        this.answer = answer
+        wm.addView(view, layout(wide(), WRAP_CONTENT, FLAG_KEEP_SCREEN_ON).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = topInset + dp(8)
+            title = "Joyride question"
+        })
+        // The user may be looking elsewhere, and what is under a finger just now must not become an answer.
+        view.alpha = .6f
+        view.animate().alpha(1f).setDuration(EARLY_MS)
+        openedAt = android.os.SystemClock.uptimeMillis()
+        view.post { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+        view.postDelayed(silence, ASK_MS)
+        return true
+    }
+    private var openedAt = 0L
+
+    fun withdraw() = settle(false, always = true)
+
+    private fun settle(yes: Boolean, always: Boolean = false) {
+        val view = question ?: return
+        if (yes && !always && android.os.SystemClock.uptimeMillis() - openedAt < EARLY_MS) return
+        view.removeCallbacks(silence)
+        question = null
+        if (view.isAttachedToWindow) wm.removeViewImmediate(view)
+        moved()
+        answer.also { answer = null }?.invoke(yes)
+    }
+
+    private var letter: View? = null
+    /** A line for the model. It takes the focus, so the model sees and presses nothing meanwhile. */
+    private fun write() {
+        if (letter != null) return
+        val field = android.widget.EditText(ax).apply {
+            setHint(R.string.write_hint)
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xffa6a6b0.toInt())
+            background = null
+            maxLines = 5
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minHeight = dp(56)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(4000))
+        }
+        val view = object : Finger(ax) {
+            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+                if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+                    if (event.action == android.view.KeyEvent.ACTION_UP) fold()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE && field.text.isBlank()) fold()
+                return true
+            }
+        }.apply {
+            addView(LinearLayout(ax).apply {
+                orientation = LinearLayout.VERTICAL
+                background = pane()
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                addView(field, LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, WRAP_CONTENT))
+                addView(LinearLayout(ax).apply {
+                    pair(key(R.string.write_cancel, Color.WHITE) { fold() }, key(R.string.write_send, PANEL) {
+                        val text = field.text.toString().trim()
+                        if (text.isNotEmpty()) { fold(); keys?.write(text) }
+                    })
+                })
+            })
+            accessibilityPaneTitle = ax.getString(R.string.write)
+        }
+        letter = view
+        wm.addView(view, layout(wide(), WRAP_CONTENT, FLAG_WATCH_OUTSIDE_TOUCH).apply {
+            flags = flags and FLAG_NOT_FOCUSABLE.inv()
+            softInputMode = SOFT_INPUT_STATE_ALWAYS_VISIBLE
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = topInset + dp(8)
+            title = "Joyride note"
+        })
+        field.requestFocus()
+        field.post { ax.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(field, 0) }
+    }
+
+    private fun fold() {
+        val view = letter ?: return
+        letter = null
+        if (view.isAttachedToWindow) wm.removeViewImmediate(view)
+    }
+
     private fun key(text: Int, color: Int, pressed: () -> Unit) = TextView(ax).apply {
         setText(text)
         textSize = 17f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(color)
         gravity = Gravity.CENTER
-        minWidth = dp(120)
+        minWidth = dp(104)
         minHeight = dp(56)
-        setPadding(dp(18), dp(8), dp(18), dp(8))
+        setPadding(dp(12), dp(8), dp(12), dp(8))
         accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
@@ -190,10 +346,10 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
     }
 
     /** What these windows hide of the app, in screen pixels. */
-    fun boxes() = places(words, panel)
+    fun boxes() = places(words, panel, question)
 
     /** Where these windows take a touch. */
-    fun reach() = places(sign, panel)
+    fun reach() = places(sign, panel, question, letter)
 
     private fun places(vararg views: View?) = views.filterNotNull().filter { it.isAttachedToWindow && it.width > 0 }.map {
         val at = IntArray(2).also(it::getLocationOnScreen)
@@ -202,11 +358,15 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
 
     override fun close() {
         shut()
+        fold()
+        settle(false, always = true)
         if (sign.isAttachedToWindow) wm.removeViewImmediate(sign)
     }
 
     private companion object {
         const val PANEL = 0xff101014.toInt()
         const val OPEN_MS = 8_000L
+        const val ASK_MS = 90_000L
+        const val EARLY_MS = 500L
     }
 }

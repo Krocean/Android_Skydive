@@ -10,7 +10,7 @@ import java.nio.ByteOrder
  * second, always including the last one. A still screen turns sharp, then sends one a second. */
 internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private val sink: CapturerObserver,
     private val shots: Shots, private val scene: () -> Long, private val cover: (Int, Int, Long) -> IntArray,
-    private val pending: (Long, Shot) -> Unit) : CapturerObserver by sink {
+    private val live: () -> Boolean, private val pending: (Long, Shot) -> Unit) : CapturerObserver by sink {
     private val handler = helper.handler
     private val drawer = GlRectDrawer()
     private val small = GlTextureFrameBuffer(GLES20.GL_RGBA)
@@ -18,13 +18,17 @@ internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private 
     private var looked = 0L
     private var due = 0L
     private var still = 0
+    private var sent = 0L
+    private var blank: GlTextureFrameBuffer? = null
+    private var yuv: YuvConverter? = null
     @Volatile private var closed = false
     private val again = Runnable { if (!closed) helper.forceFrame() }
 
     override fun onFrameCaptured(frame: VideoFrame) {
         val id = scene()
-        if (closed || id < 0) return
+        if (closed) return
         val now = System.nanoTime()
+        if (id < 0) return hidden(frame, now)
         val early = SPACING_NS - (now - looked)
         if (early > 0) return next(early / 1_000_000 + 1)
         looked = now
@@ -34,8 +38,33 @@ internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private 
         pending(now / 1_000_000, shot)
         // A repeated frame keeps its old display time, which WebRTC would drop.
         sink.onFrameCaptured(VideoFrame(frame.buffer, frame.rotation, now))
+        sent = now
         plan(REFRESH_MS[still.coerceAtMost(REFRESH_MS.lastIndex)])
         still++
+    }
+
+    /** The service hangs up after about a minute without a picture. While the phone shows something the
+     * model may not see, send it a plain dark one now and then. No command can refer to it. */
+    private fun hidden(frame: VideoFrame, now: Long) {
+        if (!live() || sent == 0L) return
+        val left = HIDDEN_MS - (now - sent) / 1_000_000
+        if (left > 0) return next(left)
+        val from = frame.buffer as? VideoFrame.TextureBuffer ?: return
+        val dark = blank ?: GlTextureFrameBuffer(GLES20.GL_RGBA).also {
+            blank = it
+            it.setSize(16, 16)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, it.frameBufferId)
+            GLES20.glClearColor(.08f, .08f, .1f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        }
+        // The same size and kind as the others, so the encoder goes on as it is.
+        val picture = VideoFrame(TextureBufferImpl(from.width, from.height, VideoFrame.TextureBuffer.Type.RGB, dark.textureId,
+            android.graphics.Matrix(), handler, yuv ?: YuvConverter().also { yuv = it }, null), 0, now)
+        sink.onFrameCaptured(picture)
+        picture.release()
+        sent = now
+        next(HIDDEN_MS)
     }
 
     private fun plan(ms: Long) {
@@ -86,12 +115,15 @@ internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private 
                 handler.removeCallbacks(again)
                 drawer.release()
                 small.release()
+                blank?.release()
+                yuv?.release()
             }
         }
     }
 
     private companion object {
         const val SPACING_NS = 33_000_000L
+        const val HIDDEN_MS = 15_000L
         val REFRESH_MS = longArrayOf(100, 200, 400, 1000)
     }
 }

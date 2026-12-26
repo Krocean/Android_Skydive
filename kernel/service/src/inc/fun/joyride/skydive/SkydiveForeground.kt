@@ -95,7 +95,7 @@ class SkydiveForeground : android.app.Service() {
     // The last answer, for whoever missed it. Kept in memory only.
     private var said = ""
 
-    private val shots = Shots()
+    private var shots = Shots()
     private var plain = false
     private var expected = 0 to 0
     private var odd = 0
@@ -115,8 +115,15 @@ class SkydiveForeground : android.app.Service() {
     // A busy phone delivers that broadcast up to two seconds late. Asking costs nothing: the answer is kept in this process.
     private val watch = object : Runnable {
         private val power by lazy { getSystemService(android.os.PowerManager::class.java)!! }
-        override fun run() { if (!power.isInteractive) end(getString(R.string.end_locked)) else main.postDelayed(this, WATCH_MS) }
+        override fun run() { when {
+            !power.isInteractive -> end(getString(R.string.end_locked))
+            now() - usedAt > transport.getLong("skydiveIdleMs") -> end(getString(R.string.end_idle))
+            else -> main.postDelayed(this, WATCH_MS)
+        } }
     }
+    /** The last time the model did something or the user touched the phone. The microphone and the screen
+     * are not left on for nobody. */
+    private var usedAt = SystemClock.uptimeMillis()
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -142,12 +149,19 @@ class SkydiveForeground : android.app.Service() {
         current.value = this
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         main.postDelayed(watch, WATCH_MS)
+        val next = SkydivePeer.take(this, task)
+        shots = next.shots
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"), ::interruptInput, object : SessionKeys {
                 override val muted get() = this@SkydiveForeground.muted
                 override fun mute(value: Boolean) = setMicrophoneMuted(value)
                 override fun stop() = end()
+                override fun write(text: String) {
+                    usedAt = now()
+                    peer?.say(text)
+                    show(SkydiveOverlays.State.WORKING, WORKING_MS)
+                }
             })
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
                 .also { it.lost = { interruptInput() } }
@@ -157,11 +171,12 @@ class SkydiveForeground : android.app.Service() {
             MainActivity.leave()
             scope.launch(Dispatchers.Default) { controls?.finder?.prepare() }
             expected = captureSize()
-            peer = SkydivePeer(this, task, projection, expected, shots, SkydiveOffer.wanted(this)).also { it.start() }
+            peer = next.also { it.start(this, projection, expected, SkydiveOffer.wanted(this)) }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
                 transport.getLong("skydiveCallMs"))
         } catch (e: Exception) {
+            if (peer == null) next.close()
             Log.w("Joyride", "Could not start: " + e.javaClass.simpleName)
             end(getString(R.string.end_start))
         }
@@ -189,7 +204,7 @@ class SkydiveForeground : android.app.Service() {
         peer?.close()
         main.removeCallbacks(deadline)
         main.postDelayed(deadline, handshake.toLong())
-        peer = SkydivePeer(this, task, projection, expected, shots, null).also { it.start() }
+        peer = SkydivePeer(this, task, shots).also { it.start(this, projection, expected, null) }
     }
 
     fun connected(voice: Boolean) {
@@ -234,6 +249,7 @@ class SkydiveForeground : android.app.Service() {
     private var offline = false
     private fun settleState() {
         controls?.show(when {
+            controls?.asking == true -> SkydiveOverlays.State.ASKING
             peer?.connected != true -> SkydiveOverlays.State.CONNECTING
             offline -> SkydiveOverlays.State.OFFLINE
             muted == true -> SkydiveOverlays.State.MUTED
@@ -378,6 +394,7 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         if (!search) controls?.finder?.close() // The user may be choosing an app in it.
         copied = false
+        usedAt = now()
         renew(touched = true)
         if (peer?.connected == true) show(SkydiveOverlays.State.PAUSED, PAUSED_MS)
     }
@@ -397,7 +414,10 @@ class SkydiveForeground : android.app.Service() {
             inSecond = 0
         }
         peak = maxOf(peak, ++inSecond)
-        if (++count == 1) Log.i("Joyride", "First picture ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms")
+        if (++count == 1) {
+            peer?.steps?.reached("picture")
+            Log.i("Joyride", "First picture ${w}x$h in ${SystemClock.elapsedRealtime()-start} ms. After agreeing: ${peer?.steps}")
+        }
         return true
     }
 
@@ -406,6 +426,21 @@ class SkydiveForeground : android.app.Service() {
         if (method == "drag" && p.optString("phase") == "cancel") {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
+        }
+        usedAt = now()
+        when (method) {
+            "skydive_look" -> { peer?.refresh(); return }
+            "skydive_blocked" -> { controls?.announce(getString(R.string.step_blocked)); return }
+            "skydive_confirm" -> {
+                if (p.optBoolean("cancel")) { controls?.withdraw(); return }
+                val asked = controls?.ask(p.optString("text").ifBlank { getString(R.string.ask_unnamed) }) { yes ->
+                    usedAt = now()
+                    settleState()
+                    done(yes)
+                } ?: return done(false)
+                if (asked) { main.removeCallbacks(settle); main.removeCallbacks(begun); controls?.show(SkydiveOverlays.State.ASKING) }
+                return
+            }
         }
         // A safety check, a stop or a new instruction. What still waits for the screen must not go out after it.
         if (method == "skydive_interrupt") {
@@ -504,7 +539,10 @@ class SkydiveForeground : android.app.Service() {
             val dx = p.optDouble("dx", 0.0) * sx
             val dy = p.optDouble("dy", 0.0) * sx
             controls?.point(at!!.x, at.y, false)
-            val area = scrollable(at!!.x, at.y)
+            val top = withContext(eyes) { ax.keyboardTop() }
+            if (top != null && at!!.y >= top) at.y = maxOf(top - 60 * density, screen.top + 120 * density)
+            var area = scrollable(at!!.x, at.y)
+            if (top != null) area = Rect(area ?: screen).apply { bottom = minOf(bottom, top) }.takeIf { it.height() > 0 } ?: area
             if (seen.chain != chain) return Reply.STALE
             return input(null) { hand.scroll(at.x, at.y, dx.toFloat(), dy.toFloat(), area) }
         }

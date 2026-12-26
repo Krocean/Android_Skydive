@@ -26,7 +26,7 @@ const shiftedKeys = Object.fromEntries([..."1234567890-=[]\\;',./`"].map((key, i
 // Named system shortcuts, and the chords that open the same thing on a Mac.
 const phoneHotkeys = new Map([
   ['spotlight','spotlight'], ['launchpad','spotlight'], ['show_desktop','launcher'], ['mission_control','recents'],
-  ['app_expose','recents'], ['back','back'], ['select_all','ctrl+a'], ['undo','ctrl+z'], ['redo','ctrl+shift+z'],
+  ['app_expose','recents'], ['app_switcher','recents'], ['home','launcher'], ['back','back'], ['select_all','ctrl+a'], ['undo','ctrl+z'], ['redo','ctrl+shift+z'],
   ['copy','ctrl+c'], ['cut','ctrl+x'], ['paste','ctrl+v'],
 ]);
 const phoneSystem = new Map([
@@ -119,16 +119,37 @@ export function phoneScroll({dx = 0, dy = 0}) {
   return Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 ? undefined : {dx, dy};
 }
 
-/** How long to wait, in ms. A wait names a moment on this phone's own clock, in seconds. */
+/** How long to wait, in ms. A wait names a moment on this phone's own clock. Seconds were seen on a desktop.
+ * Results carry microseconds, so the service may name those. No call lasts 100,000 seconds, and
+ * none gets this far in 100,000 microseconds. */
 export function phonePause({type, ms, timestamp}, monotonic) {
   let left = ms ?? 0;
   if (type === 'computer.wait' && timestamp != null) {
     if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) throw new InvalidCommand('Invalid wait');
-    left = timestamp * 1000 - monotonic();
+    left = (timestamp < 100_000 ? timestamp * 1000 : timestamp / 1000) - monotonic();
   }
   if (typeof left !== 'number' || !Number.isFinite(left) || (ms != null && left < 0) || left > 60_000)
     throw new InvalidCommand('Invalid sleep duration');
   return Math.max(0, Math.round(left));
+}
+
+/** Words for the user without the marks the service puts before them, and whether they ask something. */
+export function phoneWords(raw) {
+  const mark = /^\s*\[(done|help)\]\s*/i.exec(raw);
+  const text = mark ? raw.slice(mark[0].length) : raw;
+  return {text, question:mark?.[1].toLowerCase() === 'help' || /[?\uff1f]\s*$/.test(text)};
+}
+
+/** What the service asks the user to allow, on one line. Nobody has written down which field holds it. */
+export function phoneQuestion(body) {
+  const parts = [];
+  for (const name of ['title', 'prompt', 'text', 'message', 'description', 'action', 'body', 'detail', 'reason']) {
+    const part = typeof body[name] === 'string' ? body[name].replace(/[\s\p{Cc}]+/gu, ' ').trim() : '';
+    if (part && !parts.some(p => p.toLowerCase().includes(part.toLowerCase()))) parts.push(part);
+  }
+  // All of it. The user should not allow something of which a part was left out.
+  const all = parts.map((p, i) => i < parts.length - 1 && !/[.?!:]$/.test(p) ? p + '.' : p).join(' ');
+  return all.length > 1000 ? all.slice(0, 999) + '\u2026' : all;
 }
 
 /** Drawing and inspection leave the screen alone, so refusing one says nothing about the input after it.

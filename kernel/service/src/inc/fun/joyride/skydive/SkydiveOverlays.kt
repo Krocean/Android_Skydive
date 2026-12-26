@@ -15,7 +15,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     enum class State(val text: Int, val color: Int) {
         CONNECTING(R.string.state_connecting, 0xffa6a6b0.toInt()), LISTENING(R.string.state_listening, 0xff7ee2a8.toInt()),
         WORKING(R.string.state_working, 0xff8ab8ff.toInt()), PAUSED(R.string.state_paused, 0xffffc66b.toInt()),
-        MUTED(R.string.state_muted, 0xffffc66b.toInt()), OFFLINE(R.string.state_offline, 0xffff9a8f.toInt())
+        ASKING(R.string.state_asking, 0xffffc66b.toInt()), MUTED(R.string.state_muted, 0xffffc66b.toInt()), OFFLINE(R.string.state_offline, 0xffff9a8f.toInt())
     }
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
@@ -45,7 +45,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val watcher = View(ax).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setOnTouchListener { _, event ->
-            if (event.deviceId > 0 && (event.actionMasked == MotionEvent.ACTION_OUTSIDE || event.actionMasked == MotionEvent.ACTION_DOWN)) touched(false)
+            if (event.deviceId > 0 && (event.actionMasked == MotionEvent.ACTION_OUTSIDE || event.actionMasked == MotionEvent.ACTION_DOWN) &&
+                !sign.answers(event.rawX, event.rawY)) touched(false)
             true
         }
     }
@@ -86,6 +87,11 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     /** The user's own controls. The model never presses them. */
     fun holds(point: PointF) = sign.reach().any { it.contains(point.x, point.y) }
+
+    val asking get() = sign.asking
+    /** Put a question to the user. Only a finger or a screen reader answers it. False if one is open already. */
+    fun ask(question: String, answer: (Boolean) -> Unit) = sign.ask(question, answer)
+    fun withdraw() = sign.withdraw()
 
     /** How much of the screen's height is status bar. */
     val bar get() = topInset / layer.height.coerceAtLeast(topInset + 1).toFloat()

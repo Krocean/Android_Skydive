@@ -139,11 +139,16 @@ export function desktopCommand(command, cursor, frame) {
   throw new InvalidCommand('Unsupported or invalid desktop command');
 }
 
-export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false) {
-  let lastBatch, serial = 0, busy = false, check, revision = 0;
+// A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
+// note(what) for the log, blocked() after a refused safety check, withdraw() for an open question
+// to the user, and mayHangUp().
+export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
+  let lastBatch, serial = 0, busy = false, revision = 0;
   let tail, waiting = 0;
   const deferredReports = [];
-  const pending = new Map(), completed = new Set();
+  const checks = new Set();
+  // Each finished command and what was answered, for a peer that sends it again.
+  const pending = new Map(), completed = new Map();
   // A sleep can own the queue while a ready modifier is waiting to run.
   // Track those holds until dispatch takes over or the sequence is cancelled.
   const queuedHolds = new Set();
@@ -176,64 +181,87 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   function collect(updates, skip) {
     const ready = [];
     for (const update of updates) {
+      try { if (take(update, ready, skip)) break; }
+      catch (error) {
+        if (!inOrder) throw error;
+        // Answer for a command that makes no sense, and go on. Nothing after it in this batch may build on it.
+        manners.note?.('update');
+        const {op, command_id:id} = update ?? {};
+        if (typeof id !== 'string' || !id.length || id.length > 256 || completed.has(id)) continue;
+        if (op !== 'ready') { if (pending.has(id)) pending.set(id, null); continue; }
+        pending.delete(id);
+        completed.set(id);
+        ready.push({id, senseless:true});
+      }
+    }
+    return ready;
+  }
+  /** One update of a batch. True when it ends the batch. */
+  function take(update, ready, skip) {
+    {
       const {op, command_id, command} = update;
       const id = identifier(command_id);
       const terminal = command?.type === 'computer.stop' || command?.type === 'computer.hangup';
-      if (completed.has(id)) throw Error('Command already ended');
+      if (completed.has(id)) {
+        if (!inOrder) throw Error('Command already ended');
+        // Never do it twice. Only say again how it went.
+        if (op === 'ready') ready.push({id, again:true});
+        return;
+      }
       if (completed.size >= 65536 || (!pending.has(id) && pending.size >= 128)) throw Error('Command session limit reached');
       if (skip && !(op === 'ready' && terminal)) {
         if (op === 'begin' || op === 'delta') pending.set(id, null);
         else {
           if (op === 'ready') ready.push({id});
           pending.delete(id);
-          completed.add(id);
+          completed.set(id);
         }
-        continue;
+        return;
       }
       const previous = pending.get(id);
       const stamp = update.input_video_capture_ntp_ms ?? previous?.stamp;
       if (op === 'cancelled') {
         if (breaksSequence(previous?.type)) interrupt();
         pending.delete(id);
-        completed.add(id);
-        continue;
+        completed.set(id);
+        return;
       }
       if (previous === null && !terminal) {
-        if (op === 'delta') continue;
+        if (op === 'delta') return;
         if (op !== 'ready') throw Error('Invalid command update');
         pending.delete(id);
-        completed.add(id);
+        completed.set(id);
         ready.push({id});
-        continue;
+        return;
       }
       if (op === 'begin' && previous === undefined) {
         pending.set(id, {stamp, type:update.command_type, text:'', points:0});
-        continue;
+        return;
       }
       if (op === 'delta' && previous?.type === 'computer.ink' && update.field === 'points') {
         // Drawing previews can stream ahead of the ready command. Only
         // count their points. A cancelled drawing must leave no mark.
         if (!Array.isArray(update.append) || update.append.some(p => typeof p !== 'string') ||
             (previous.points += update.append.length) > 4096) throw Error('Invalid ink preview');
-        continue;
+        return;
       }
       if (op === 'delta' && previous && update.field === 'text' && typeof update.append === 'string') {
         if (previous.type !== undefined && !['computer.text','computer.label','computer.ink'].includes(previous.type)) throw Error('Unexpected typing preview');
         if (previous.text.length + update.append.length > 8192) throw Error('Oversized typing command');
         previous.text += update.append;
-        continue;
+        return;
       }
       if (op !== 'ready') throw Error('Invalid command update');
       pending.delete(id);
-      completed.add(id);
+      if (!inOrder) completed.set(id);
       // Previews are speculative. Only the ready body can authorize input.
       if (!command || (previous?.type !== undefined && previous.type !== command.type) ||
           (previous?.text && !['computer.text','computer.label','computer.ink'].includes(command.type))) throw Error('Missing or conflicting command');
+      completed.set(id);
       if (command.type === 'computer.hold') queuedHolds.add(id);
       ready.push({id, command, stamp, terminal});
-      if (terminal && (command.type === 'computer.hangup' || !endVoiceTurn)) break;
+      return terminal && (command.type === 'computer.hangup' || !endVoiceTurn);
     }
-    return ready;
   }
   // The peer can split a gesture or edit between batches while Android
   // is still acknowledging the previous step. A standalone sleep delays
@@ -272,30 +300,54 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   }
   async function receive(event, report, skip) {
     if (event.type === 'computer.safety.started') {
-      if (check) throw Error('Overlapping safety checks');
-      check = identifier(event.check_id);
+      if (checks.size && !inOrder) throw Error('Overlapping safety checks');
+      checks.add(identifier(event.check_id));
       interrupt();
       return;
     }
     if (event.type === 'computer.safety.finished') {
-      if (!check || check !== event.check_id || event.outcome !== 'allowed') {
+      const known = checks.delete(event.check_id);
+      if (inOrder) {
+        // The service refused a step, not the call. What it had planned went when the check began.
+        if (known && event.outcome !== 'allowed') { interrupt(); manners.blocked?.(); }
+        return;
+      }
+      if (!known || event.outcome !== 'allowed') {
         await stop();
         throw Error('Safety check did not allow execution');
       }
-      check = undefined;
       return;
     }
-    if (check) throw Error('Command delivery paused');
+    if (checks.size && !inOrder) throw Error('Command delivery paused');
     const {batch_seq:batch, updates} = event;
+    if (inOrder) return receiveOnPhone(batch, updates, report, skip || checks.size > 0);
     if (event.type !== 'computer.commands' || !Number.isSafeInteger(batch) || batch < 0 ||
         (lastBatch !== undefined && batch !== lastBatch + 1) ||
         !Array.isArray(updates) || updates.length > 128) throw Error('Invalid command batch');
     lastBatch = batch;
+    return perform(updates, report, skip);
+  }
+  async function receiveOnPhone(batch, updates, report, skip) {
+    if (!Array.isArray(updates) || updates.length > 1024) return manners.note?.('batch');
+    if (Number.isSafeInteger(batch)) {
+      // Something is missing in between. What came before may have depended on it.
+      if (lastBatch !== undefined && batch > lastBatch + 1) { manners.note?.('gap'); interrupt(); }
+      lastBatch = Math.max(batch, lastBatch ?? batch);
+    }
+    // These speak about a question the user is looking at. They cannot wait for its answer.
+    if (updates.some(u => u?.op === 'ready' && ['computer.confirm.cancel','computer.stop','computer.hangup'].includes(u.command?.type)))
+      manners.withdraw?.();
+    return perform(updates, report, skip);
+  }
+  async function perform(updates, report, skip) {
     const started = skip ? -1 : revision;
     const ready = collect(updates, skip);
     const kind = continuation(ready);
     if (!kind) return deliver(ready, report, started);
-    if (waiting + ready.length > 128) throw Error('Too many pending command updates');
+    if (waiting + ready.length > 128) {
+      if (!inOrder) throw Error('Too many pending command updates');
+      return deliver(ready, report, -1);
+    }
     waiting += ready.length;
     const prior = tail;
     const current = {kind, ...Promise.withResolvers()};
@@ -321,10 +373,11 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     const wheel = new Set();
     // Only consecutive ready commands in this delivery can form a double tap.
     let tap;
-    function acknowledge(command_id, status, terminal = false) {
+    function acknowledge(command_id, status, terminal = false, code = 'invalid_command') {
       const result = {command_id, status};
       if (status === 'skipped') result.code = 'stale_context';
-      if (status === 'failed') result.code = 'invalid_command';
+      if (status === 'failed') result.code = code;
+      completed.set(command_id, result);
       if (!report) results.push(result);
       else if (occupied && !terminal) {
         // Keep unrelated input out of the gesture. Don't report a skipped
@@ -342,10 +395,26 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       finally { await released; }
     }
     try {
-      for (const {id, command, stamp, terminal} of ready) {
+      for (const {id, command, stamp, terminal, senseless, again} of ready) {
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         const previousTap = tap;
         tap = undefined;
+        if (again) {
+          // Without an answer yet it is still being done.
+          const before = completed.get(id);
+          if (before) acknowledge(id, before.status, false, before.code);
+          continue;
+        }
+        if (senseless) {
+          interrupt();
+          acknowledge(id, 'failed');
+          continue;
+        }
+        if (inOrder && command?.type === 'computer.confirm.cancel') {
+          // The question went as soon as this arrived. Its own no has changed the plan since.
+          acknowledge(id, 'succeeded');
+          continue;
+        }
         if (!command || (started !== revision && !terminal)) {
           acknowledge(id, 'skipped');
           continue;
@@ -359,8 +428,12 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           acknowledge(id, 'succeeded');
           continue;
         }
+        if (command.type === 'computer.hangup' && manners.mayHangUp?.() === false) {
+          acknowledge(id, 'failed', false, 'execution_failed');
+          continue;
+        }
         if (terminal) { await finish(id); break; }
-        if (!Number.isSafeInteger(stamp)) throw Error('Invalid command update');
+        if (!Number.isSafeInteger(stamp) && !inOrder) throw Error('Invalid command update');
         // A burst of wheel deltas can refer to the same picture. Never
         // act twice on a spent observation.
         if (occupied || (!inOrder && command.type === 'computer.scroll' && wheel.has(stamp))) {
@@ -374,7 +447,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         if (command.type === 'computer.scroll' && !result.noop) wheel.add(stamp);
         // Commit a result before attempting the next update. A later
         // unsupported command must not erase an already executed action.
-        acknowledge(id, result.invalid ? 'failed' : result.interrupted ? 'skipped' : 'succeeded');
+        acknowledge(id, result.invalid ? 'failed' : result.interrupted ? 'skipped' : 'succeeded', false, result.code);
       }
       // Only the line-based local viewer needs a batch return value.
       if (!report) return {type:'computer.command.results', results, held_modifiers:[]};
@@ -385,5 +458,5 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       }
     }
   }
-  return {receive, interrupt, get paused() { return Boolean(check); }, get revision() { return revision; }};
+  return {receive, interrupt, get paused() { return checks.size > 0; }, get revision() { return revision; }};
 }

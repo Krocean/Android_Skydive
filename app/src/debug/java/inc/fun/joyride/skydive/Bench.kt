@@ -91,6 +91,8 @@ class BenchStart : Activity() {
         @Suppress("DEPRECATION") startActivityForResult(
             if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
             else manager.createScreenCaptureIntent(), 1)
+        // As the app does. Off to see what it saves.
+        if (!intent.getBooleanExtra("cold", false)) SkydivePeer.prepare(this)
     }
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {

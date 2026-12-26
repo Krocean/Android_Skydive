@@ -86,6 +86,11 @@ class SkydiveWindows : AccessibilityService() {
     fun scrollable(x: Int, y: Int) = under(x, y).lastOrNull { it.isScrollable }
         ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }
 
+    /** Where the keyboard begins, if it is up. A scroll that starts on it types or does nothing. */
+    fun keyboardTop() = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
+        android.graphics.Region().also(it::getRegionInScreen).bounds.takeIf { box -> box.height() > 80 * resources.displayMetrics.density }?.top
+    }
+
     /** An item of a list that sorts its touches by what made them, and throws away those of a service.
      * Android's own file list and file picker do. Such a list offers services a long press that the view
      * itself does not have, so the press can be asked for instead. */

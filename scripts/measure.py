@@ -24,7 +24,7 @@ class Meter(Phone):
     click = {"type": "computer.click", "button": "left"}
 
     def look(self, path=None):
-        # 세션은 10분이면 끝난다. 끝났으면 새로 열고 하던 데서 이어 간다.
+        # 세션은 쓰지 않으면 3분, 쓰면 30분이면 끝난다. 끝났으면 새로 열고 하던 데서 이어 간다.
         if not self.call("state")["active"]: self.start(level=self.level)
         return super().look(path)
 

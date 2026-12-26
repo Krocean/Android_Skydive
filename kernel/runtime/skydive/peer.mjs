@@ -32,6 +32,8 @@ function finish(error) {
 function call(_, {method, params}) {
   if (method === 'skydive_frame') return Promise.resolve(picture);
   if (method === 'skydive_key_frame' || method === 'skydive_stop') return Promise.resolve(true);
+  // Nobody waits for these.
+  if (method === 'skydive_blocked' || params?.cancel === true) { dispatch(++serial, method, JSON.stringify(params)); return Promise.resolve(true); }
   if (method === 'skydive_open') return Promise.resolve({
     app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, live_voice:voice, ink, checks:true,
   });
@@ -45,12 +47,13 @@ let voice, ink;
 async function start(config) {
   ink = config.ink === true;
   voice = config.task === '';
-  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish);
+  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish, false, undefined, noteEvent);
   session = typedSession({
     voice, instruction:voice ? undefined : config.task,
     send:event => sendMessage(JSON.stringify(event)), ready:activate, close:finish,
     redirect:stream.redirect, linkChanged:() => stream.redirect({forgetPictures:true}),
-    commands:stream.receive, onLabel:stream.announce, clock:config.clock === true ? phoneClock : undefined,
+    commands:stream.receive, onLabel:stream.announce, clock:phoneClock,
+    pace:timing.transport, note:noteEvent, look:() => dispatch(++serial, 'skydive_look', '{}'),
   });
   session.answer({session:{id:config.id},transport:{type:'webrtc',sdp:'native'}});
 }
@@ -71,5 +74,6 @@ async function receiveNative({type, value, id}) {
     await session.receive(value);
   } else if (type === 'connection') session?.connection(value);
   else if (type === 'interrupt') stream?.redirect({forgetPictures:true});
+  else if (type === 'typed') await session?.append(value).catch(() => {});
 }
 globalThis.pump = () => { receiveNative(JSON.parse(takeMessage())).catch(finish); };

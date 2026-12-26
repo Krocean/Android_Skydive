@@ -40,7 +40,7 @@ function serviceError(event, beforeCreation) {
   ].filter(name => terms.includes(name));
   const error = Error('Skydive service error' + (categories.length ? ' (' + categories.join(',') + ')' : ''));
   // A message can mention an unrelated limit, such as the input size.
-  if ([code, type].some(id => id === 'rate_limit_exceeded' || id === 'usage_limit_reached')) {
+  if ([code, type].some(id => ['rate_limit_exceeded','usage_limit_reached','insufficient_quota'].includes(id))) {
     error.code = 'SKYDIVE_LIMIT';
     return error;
   }
@@ -54,7 +54,12 @@ function serviceError(event, beforeCreation) {
   return error;
 }
 
-export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel, clock}) {
+// Names the service gives its errors and events. Its texts can quote what was typed or shown, so they are never kept.
+const plainName = value => typeof value === 'string' && /^[a-z0-9_.]{1,48}$/.test(value) ? value : 'unnamed';
+const MISHAPS = 12;
+
+export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel, clock,
+  pace = {}, note, look}) {
   if (!voice) validate(instruction);
   else if (instruction !== undefined) throw Error('Voice requires an empty initial instruction');
   let id, receipt, active = false, ended = false, disconnected = false;
@@ -67,6 +72,38 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     // Keep every outstanding receipt up to the command session limit.
     if (results.size > 65536) throw Error('Command session limit reached');
     send({...body, event_id});
+  }
+  // A voice call is worth more than a message in it. An error there turns down one message or drops what
+  // was planned, and the service goes on. Most of what this phone does not know needs no answer.
+  const forgiving = () => voice && active;
+  let mishaps = 0;
+  function mishap(event) {
+    const {code, type} = event.error ?? event;
+    const name = plainName(code ?? type);
+    note?.('error ' + name);
+    const error = serviceError(event, false);
+    if (error.code || name === 'session_expired' || name === 'invalid_session' || ++mishaps >= MISHAPS) throw error;
+    // The offer promised this phone's clock on every result. If that is what the service minds, go on without.
+    if (clock && (name === 'invalid_event' || /timestamp|invalid|value/.test(error.message))) clock = undefined;
+    redirect();
+    look?.();
+  }
+  // The service turns down messages that follow each other too closely, and ones with too many results.
+  // The first result leaves at once. Those that come right after it share the next message.
+  const {resultGapMs = 0, resultsAtOnce = 1, typedMs} = pace;
+  const outbox = [];
+  let sentAt = -Infinity, later;
+  function flush(now = false) {
+    while (outbox.length && (now || !later)) {
+      const wait = Math.min(resultGapMs, sentAt + resultGapMs - Date.now());
+      if (wait > 0 && !now) {
+        later = setTimeout(() => { later = undefined; if (!ended) flush(); }, wait);
+        later.unref();
+        return;
+      }
+      sentAt = Date.now();
+      sendResult({type:'computer.command.results', held_modifiers:[], results:outbox.splice(0, resultsAtOnce)});
+    }
   }
   function deadline(reason = 'Skydive input handshake timed out') {
     const timer = setTimeout(() => {
@@ -115,8 +152,12 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     if (receipt) throw Error('Skydive input already pending');
     validate(text);
     redirect();
-    timeout = deadline();
     const completion = Promise.withResolvers();
+    if (voice) {
+      // What was under way stops until the service has read this. It may never say that it has.
+      timeout = setTimeout(() => { receipt = undefined; completion.resolve(); }, typedMs);
+      timeout.unref();
+    } else timeout = deadline();
     try { submit(text, completion); }
     catch {
       stop();
@@ -134,6 +175,8 @@ export function typedSession({instruction, voice = false, send, ready, close, co
   }
   function stop() {
     clearTimeout(timeout);
+    clearTimeout(later);
+    outbox.length = 0;
     ended = true;
     reconnect?.resolve();
     results.clear();
@@ -151,17 +194,24 @@ export function typedSession({instruction, voice = false, send, ready, close, co
   async function receive(data) {
     if (ended) return;
     try {
-      if (typeof data !== 'string' || Buffer.byteLength(data) > 65536) throw Error('Invalid Skydive event');
+      if (typeof data !== 'string' || Buffer.byteLength(data) > (forgiving() ? 262144 : 65536)) {
+        if (forgiving()) return note?.('size');
+        throw Error('Invalid Skydive event');
+      }
       let event;
-      try { event = JSON.parse(data); } catch { throw Error('Invalid Skydive JSON'); }
+      try { event = JSON.parse(data); } catch {
+        if (forgiving()) return note?.('json');
+        throw Error('Invalid Skydive JSON');
+      }
       if (event?.type === 'error') {
-        // Receipts carry this phone's clock because the offer promises one. If
-        // the service will not take it, go on without rather than hang up.
-        if (active && clock && (event.error ?? event).code === 'invalid_event') {
-          clock = undefined;
-          return;
-        }
+        if (forgiving()) return mishap(event);
         throw serviceError(event, !active && !receipt);
+      }
+      if (forgiving() && ['closed','session.closed'].includes(event?.type)) {
+        note?.('closed ' + plainName(event.reason));
+        stop();
+        close(event.reason === 'hangup' ? undefined : Object.assign(Error('Skydive closed the session'), {code:'SKYDIVE_CLOSED'}));
+        return;
       }
       if (event?.type === 'closed') {
         if (!active || event.reason !== 'server_closed') throw Error('Unexpected Skydive closure');
@@ -171,6 +221,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       }
       if (!id) throw Error('Skydive answer required');
       if (event?.type === 'session.created') {
+        if (forgiving()) return;
         if (active || receipt || event.session?.id !== id) throw Error('Skydive session mismatch');
         if (voice) {
           clearTimeout(timeout);
@@ -195,6 +246,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
           onStage?.(event.delivery !== 'inference_transport' ? 'otherDelivery'
             : results.has(event.client_event_id) ? 'resultWithSubmission'
             : receipt ? 'mismatchedReceipt' : 'unmatchedReceipt');
+          if (forgiving()) return;
           throw Error('Invalid Skydive input receipt');
         }
         receipt.completion?.resolve();
@@ -216,18 +268,24 @@ export function typedSession({instruction, voice = false, send, ready, close, co
         return;
       }
       if (event?.type === 'tool.call') {
+        if (forgiving() && !(typeof event.call_id === 'string' && event.call_id.trim())) return note?.('call');
         // Like the Mac client, declare no local tools. Only the parent Codex turn owns MCP.
         sendResult({type:'tool.result.submit', call_id:identifier(event.call_id, 'call'),
           status:'failed', output:'Tool not declared by Skydive.'});
         return;
       }
-      if (!['computer.commands','computer.safety.started','computer.safety.finished'].includes(event?.type))
+      if (!['computer.commands','computer.safety.started','computer.safety.finished'].includes(event?.type)) {
+        // Memory, transcripts, usage and whatever comes next. None of it asks for a touch.
+        if (forgiving()) return note?.('event ' + plainName(event?.type));
         throw Error('Unsupported Skydive event');
+      }
       await commands(event, (result, terminal) => {
         if (ended) return;
         if (result.status === 'skipped') onStage?.('skipped');
-        sendResult({type:'computer.command.results', held_modifiers:[],
-          results:[clock ? {...result, timestamp:clock() / 1000} : result]});
+        if (result.status === 'succeeded') mishaps = 0;
+        // Microseconds of the clock that is in the pictures, so the service can tell which of them show the result.
+        outbox.push(clock ? {...result, timestamp:Math.round(clock() * 1000)} : result);
+        flush(terminal);
         if (terminal) {
           disconnect();
           close();

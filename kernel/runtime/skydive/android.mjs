@@ -1,7 +1,7 @@
 // Android end of a live computer-use session. The transport owns delivery and may
 // request one frame while executing a command. Never replay an input.
 import {InvalidCommand, commandEvents, desktopCommand, desktopInk, editorKey} from './commands.mjs';
-import {harmless, phoneKey, phonePause, phoneScroll} from './phone.mjs';
+import {harmless, phoneKey, phonePause, phoneQuestion, phoneScroll, phoneWords} from './phone.mjs';
 import timers from 'node:timers/promises';
 import timing from './timing.json' with {type:'json'};
 
@@ -67,7 +67,7 @@ export async function observeWindow(observe, signal) {
   }
 }
 
-export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel) {
+export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
@@ -77,6 +77,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   // The phone can compare a command with the picture it was based on. Then a
   // batch can go on after its own input, and the phone refuses what no longer fits.
   let checks = false;
+  let questionAt = -Infinity, confirming = false;
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
   const pictures = new Map();
   function endDrag() {
@@ -253,6 +254,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     } catch (error) { return fail(error); }
     finally { acting = false; }
   }
+  /** Words on their way to the user. */
+  function say(raw) {
+    const {text, question} = phoneWords(raw);
+    questionAt = question ? Date.now() : -Infinity;
+    return text.trim() ? text : raw;
+  }
   async function pause(ms) {
     sleeping = new AbortController();
     const {signal} = sleeping;
@@ -263,7 +270,16 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   }
   // Desktop commands on a phone that checks them. Every branch is one RPC.
   async function phone(body, source) {
-    const {type} = body, stamp = source.input_video_capture_ntp_ms;
+    const {type} = body;
+    if (type === 'computer.confirm') {
+      // Only a finger on the screen can say yes. No answer, a cancel and the end of the call are all a no.
+      confirming = true;
+      const allowed = await rpc('skydive_confirm', {stream_id, text:phoneQuestion(body)})
+        .finally(() => { confirming = false; }) === true;
+      if (!allowed) events.interrupt();
+      return allowed ? {} : {invalid:true, code:'execution_failed'};
+    }
+    const stamp = source.input_video_capture_ntp_ms ?? (harmless(type) ? lastStamp : undefined);
     if (!pictures.has(stamp)) {
       events.interrupt();
       return {interrupted:true};
@@ -318,14 +334,21 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       return execute({...source, command:'click', twice:true});
     }
     if (type === 'computer.ink' || type === 'computer.annotations.clear') {
-      const picture = pictures.get(stamp);
-      return {interrupted:await rpc('skydive_ink', {stream_id, input_window:picture.input_window, ...desktopInk(body, picture)}) !== true};
+      const picture = pictures.get(stamp), mark = desktopInk(body, picture);
+      if (mark.text) mark.text = say(mark.text);
+      return {interrupted:await rpc('skydive_ink', {stream_id, input_window:picture.input_window, ...mark}) !== true};
     }
     if (type === 'computer.label') {
       if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > 8192) return {invalid:true};
-      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:body.text}) !== true};
+      return {interrupted:await rpc('skydive_label', {stream_id, input_window:pictures.get(stamp).input_window, text:say(body.text)}) !== true};
     }
     const picture = pictures.get(stamp);
+    if (type === 'computer.click' && (body.x != null || body.y != null)) {
+      // Some peers name the place in the click itself.
+      const {x, y, ...rest} = body;
+      source = {...source, x:x?.absolute ?? x, y:y?.absolute ?? y};
+      body = rest;
+    }
     const result = await execute({...desktopCommand(body, cursor, picture), ...source}, undefined, drag ? 'move' : undefined);
     if (type === 'computer.click' && body.button === 'left' && !result.interrupted && !result.invalid)
       result.tap = {picture, stamp, revision:events.revision, origin:cursor, at:Date.now()};
@@ -526,7 +549,13 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, checks);
+  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
+    note,
+    blocked:() => { void rpc('skydive_blocked', {stream_id}).catch(() => {}); },
+    withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
+    // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
+    mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),
+  });
   async function receive(event, report, skip = false) {
     active();
     try { return await events.receive(event, report, skip); }
