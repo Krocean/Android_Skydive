@@ -105,7 +105,6 @@ class GalaxyGuideTest {
         val app = instrumentation.targetContext
         instrumentation.runOnMainSync {
             for (mode in listOf(Configuration.UI_MODE_NIGHT_YES, Configuration.UI_MODE_NIGHT_NO)) {
-                val english = mutableListOf<Bitmap>()
                 for (locale in listOf(Locale.US, Locale.KOREA)) {
                     val config = Configuration(app.resources.configuration).apply {
                         setLocale(locale)
@@ -120,12 +119,11 @@ class GalaxyGuideTest {
                         if (step == 1) {
                             // App info and the gap following it stay visible under the popup.
                             fun title(frame: Bitmap) = Bitmap.createBitmap(frame, 90, 6, 166, 80)
+                            // The guide speaks the phone's language, so a title may differ in width between them.
                             assertTrue("Menu covered the title", title(image).sameAs(title(frames[0])))
                         }
                         assertFalse(frames.any { it.sameAs(image) })
                         frames.add(image)
-                        if (locale == Locale.US) english.add(image)
-                        else assertTrue("Locale changed step $step", english[step].sameAs(image))
                         val theme = if (mode == Configuration.UI_MODE_NIGHT_YES) "dark" else "light"
                         save(image, "${locale.language}-$theme-$step")
                     }

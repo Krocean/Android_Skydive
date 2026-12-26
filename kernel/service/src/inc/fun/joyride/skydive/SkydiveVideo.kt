@@ -47,6 +47,9 @@ internal class PictureClock(
     private val start = now()
     private var earliest = 0L
 
+    /** The clock the pictures carry, in milliseconds. A command that names a moment means this one. */
+    fun elapsedMs() = (now() - start) / 1e6
+
     // Wait for real time to catch up, including after an early wake.
     fun next(): Pair<Long, Long> {
         var elapsed = now() - start
@@ -61,16 +64,55 @@ internal class PictureClock(
     }
 }
 
-internal class SkydiveVideo(context: EglBase.Context,
-    val generation: () -> Long, val frame: (Long, Long, Int, Int) -> Unit,
-    val failed: () -> Unit) : VideoEncoderFactory {
+/** A peer that cannot decode the pictures asks for a fresh start again and again. */
+internal class Pleas {
+    private val asked = ArrayDeque<Long>()
+    private var row = 0
+    private var since = 0L
+
+    /** Told of every picture, and whether the peer wanted it to be a fresh start. */
+    @Synchronized fun hopeless(now: Long, wanted: Boolean): Boolean {
+        if (!wanted) { row = 0; return false }
+        if (row++ == 0) since = now
+        asked.addLast(now)
+        while (asked.first() < now - 5_000) asked.removeFirst()
+        // A moving screen sends pictures between two requests. A still one sends so few that every one is asked for.
+        val hopeless = asked.size >= 10 || row >= 5 && now - since >= 2_000
+        if (hopeless) { asked.clear(); row = 0 }
+        return hopeless
+    }
+}
+
+internal class SkydiveVideo(context: EglBase.Context, private val shots: Shots,
+    val frame: (Shot, Long, Int, Int) -> Unit, private val struggling: () -> Unit,
+    val failed: () -> Unit, private val clock: PictureClock = PictureClock()) : VideoEncoderFactory {
     companion object {
         const val MAX_FPS = 30
+        const val START_BPS = 2_500_000
+        const val MAX_BPS = 6_000_000
+        /** Debug builds run on an emulator without a hardware encoder. Never set in a release. */
+        @Volatile internal var encoders: ((EglBase.Context) -> VideoEncoderFactory)? = null
 
-        // Keep the same pixel budget in both orientations and even H.264 dimensions.
-        fun captureSize(width: Int, height: Int): Pair<Int, Int> {
-            val longEdge = 270 * maxOf(width, height) / minOf(width, height) * 2
-            return if (width > height) longEdge to 540 else 540 to longEdge
+        // The model reads a picture in 32-pixel squares, at most 2,048 of them. The
+        // desktop app fills that budget. A smaller picture blurs text for nothing.
+        private const val PATCH = 32
+        private const val PATCHES = 2048
+
+        /** The largest picture within the model's budget, never above the display. [plain]
+         * keeps to the decoding level the service promises, for one that cannot do more. */
+        fun captureSize(width: Int, height: Int, plain: Boolean = false): Pair<Int, Int> {
+            val long = maxOf(width, height)
+            val short = minOf(width, height)
+            var edge = if (plain) minOf(640, short / 16 * 16) else short / PATCH * PATCH
+            fun other(edge: Int) = (edge.toLong() * long / short / 2 * 2).toInt()
+            fun fits(edge: Int): Boolean {
+                val far = other(edge)
+                return if (plain) (edge + 15) / 16 * ((far + 15) / 16) <= 3600
+                    else (edge + PATCH - 1) / PATCH * ((far + PATCH - 1) / PATCH) <= PATCHES
+            }
+            val step = if (plain) 16 else PATCH
+            while (edge > step && !fits(edge)) edge -= step
+            return if (width > height) other(edge) to edge else edge to other(edge)
         }
 
         // Desktop commands use picture coordinates. On a slow connection
@@ -78,14 +120,25 @@ internal class SkydiveVideo(context: EglBase.Context,
         fun configure(sender: RtpSender) {
             val params = sender.parameters
             params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-            params.encodings.forEach { it.maxBitrateBps = 1_500_000 }
+            params.encodings.forEach { it.maxBitrateBps = MAX_BPS }
             if (!sender.setParameters(params)) android.util.Log.w("Joyride", "Using WebRTC default rate control")
         }
     }
 
-    private val factory = HardwareVideoEncoderFactory(context, false, false)
-    // Preserve the clock across encoder recreation on the same connection.
-    private val clock = PictureClock()
+    private val factory = encoders?.invoke(context) ?: HardwareVideoEncoderFactory(context, false, false)
+    private val captured = java.util.concurrent.ConcurrentHashMap<Long, Shot>()
+    private val wantKey = java.util.concurrent.atomic.AtomicBoolean()
+    private val pleas = Pleas()
+
+    /** What was on the display when a frame was taken, by its time in milliseconds. */
+    fun captured(ms: Long, shot: Shot) {
+        if (captured.size > 64) captured.clear()
+        captured[ms] = shot
+    }
+
+    /** The next picture will not depend on an earlier one. */
+    fun keyFrame() = wantKey.set(true)
+
     override fun getSupportedCodecs() = factory.supportedCodecs.filter { it.name == "H264" }.toTypedArray()
     override fun createEncoder(codec: VideoCodecInfo): VideoEncoder? {
         if (codec.name != "H264") return null
@@ -94,10 +147,15 @@ internal class SkydiveVideo(context: EglBase.Context,
             // Reuse one allocation only after WebRTC releases its last reference.
             // Never block the codec if the previous frame is still in flight.
             private val spare = AtomicReference<ByteBuffer>()
-            private val inputs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+            private val inputs = java.util.concurrent.ConcurrentHashMap<Long, Shot>()
             override fun encode(frame: VideoFrame, info: VideoEncoder.EncodeInfo): VideoCodecStatus {
                 if (inputs.size > 64) inputs.clear()
-                inputs[frame.timestampNs / 1_000_000] = generation()
+                val ms = frame.timestampNs / 1_000_000
+                captured.remove(ms)?.let { inputs[ms] = it }
+                val asked = info.frameTypes.any { it == EncodedImage.FrameType.VideoFrameKey }
+                if (pleas.hopeless(ms, asked)) struggling()
+                if (!asked && wantKey.getAndSet(false))
+                    return encoder.encode(frame, VideoEncoder.EncodeInfo(arrayOf(EncodedImage.FrameType.VideoFrameKey)))
                 return encoder.encode(frame, info)
             }
             override fun initEncode(settings: VideoEncoder.Settings, callback: VideoEncoder.Callback) =
@@ -114,8 +172,10 @@ internal class SkydiveVideo(context: EglBase.Context,
                                 .setCaptureTimeNs(image.captureTimeNs).setRotation(image.rotation)
                                 .setFrameType(image.frameType).setQp(image.qp).createEncodedImage()
                             try {
-                                val epoch = inputs.remove(image.captureTimeNs / 1_000_000)
-                                if (epoch != null && epoch >= 0) frame(epoch, stamp, image.encodedWidth, image.encodedHeight)
+                                inputs.remove(image.captureTimeNs / 1_000_000)?.let { shot ->
+                                    shots.sent(stamp, shot)
+                                    frame(shot, stamp, image.encodedWidth, image.encodedHeight)
+                                }
                                 timed
                             } catch (failure: Throwable) {
                                 timed.release()

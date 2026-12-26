@@ -7,9 +7,18 @@ import org.json.JSONObject
 
 class ProtocolTest {
     @Test fun rotationPreservesCaptureBudgetAndEvenDimensions() {
-        assertEquals(540 to 1212, SkydiveVideo.captureSize(1080, 2426))
-        assertEquals(1212 to 540, SkydiveVideo.captureSize(2426, 1080))
-        assertEquals(540 to 540, SkydiveVideo.captureSize(1080, 1080))
+        // 540 pixels across left small text unreadable. The model's own limit is 2048 patches of 32 pixels.
+        for ((w, h) in listOf(1080 to 2340, 1080 to 2426, 1440 to 3120, 1080 to 1080, 2200 to 2480)) {
+            val (across, down) = SkydiveVideo.captureSize(w, h)
+            assertTrue((across + 31) / 32 * ((down + 31) / 32) <= 2048)
+            assertEquals(0, across % 2 + down % 2)
+            assertEquals(w.toDouble() / h, across.toDouble() / down, .002)
+            assertEquals(down to across, SkydiveVideo.captureSize(h, w))
+        }
+        assertEquals(960 to 2080, SkydiveVideo.captureSize(1080, 2340))
+        // The fallback fits a decoder that keeps strictly to H.264 level 3.1.
+        val (across, down) = SkydiveVideo.captureSize(1080, 2340, plain = true)
+        assertTrue((across + 15) / 16 * ((down + 15) / 16) <= 3600)
     }
 
     @Test fun signalingRecognizesOnlyExplicitUsageLimits() {

@@ -3,6 +3,8 @@ package inc.`fun`.joyride.skydive
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Color
+import android.graphics.text.LineBreakConfig
+import android.graphics.text.LineBreaker
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextPaint
@@ -24,7 +26,10 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
     private val besideCursor: Boolean = false) : LinearLayout(context) {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
     private val words = TextView(context).apply {
-        maxLines = 5
+        maxLines = 9
+        // Korean breaks between words, not in the middle of one.
+        breakStrategy = LineBreaker.BREAK_STRATEGY_HIGH_QUALITY
+        lineBreakWordStyle = LineBreakConfig.LINE_BREAK_WORD_STYLE_PHRASE
         ellipsize = TextUtils.TruncateAt.END
         textSize = SkydiveBubble.TEXT_SIZE
         typeface = SkydiveBubble.typeface
@@ -71,7 +76,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         background = bubble
         words.setLineSpacing(bubble.lineGap.toFloat(), 1f)
         if (!besideCursor) addView(ImageView(context).apply {
-            setImageResource(R.drawable.cursor)
+            setImageBitmap(CursorStyle.of(context).picture(context, dp(24)))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, dp(24), dp(24))
         addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
@@ -100,7 +105,8 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
                 animate().alpha(1f).translationY(0f).setDuration(140).start()
             }
         }
-        if (!persistent) postDelayed(expiry, durationMs)
+        // Long answers stay until they can be read, at about twelve Korean syllables a second.
+        if (!persistent) postDelayed(expiry, (value.trim().length * 80L + 2_000).coerceIn(durationMs, maxOf(durationMs, 24_000L)))
         return true
     }
 

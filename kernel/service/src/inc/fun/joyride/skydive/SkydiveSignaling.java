@@ -23,7 +23,7 @@ final class SkydiveSignaling implements AutoCloseable {
         Platform(String wire) { this.wire = wire; }
     }
     // TODO: Switch to ANDROID before release, once Android offers are supported.
-    private static final Platform PROTOTYPE_PLATFORM = Platform.MACOS_EVALUATION;
+    static final Platform PROTOTYPE_PLATFORM = Platform.MACOS_EVALUATION;
     interface Login { ChatCredentials current(int remainingMs) throws Exception; }
 
     static void authorize(HttpsURLConnection request, ChatCredentials credentials) throws IOException {
@@ -42,6 +42,11 @@ final class SkydiveSignaling implements AutoCloseable {
 
         boolean accessDenied() {
             return code == 403 || (code == 400 && "entitlement".equals(category));
+        }
+
+        // Something in the offer itself was not accepted. A plainer one may be.
+        boolean refusesOffer() {
+            return code == 400 && !accessDenied() && !usageLimited();
         }
 
         boolean usageLimited() {
@@ -123,6 +128,10 @@ final class SkydiveSignaling implements AutoCloseable {
     }
 
     static JSONObject offer(String sdp, Platform platform, boolean ink) throws Exception {
+        return offer(sdp, platform, ink, "low", null);
+    }
+
+    static JSONObject offer(String sdp, Platform platform, boolean ink, String effort, String context) throws Exception {
         // The foreground overlay renders annotations in both input modes.
         var drawing = new JSONArray();
         if (ink) {
@@ -130,15 +139,17 @@ final class SkydiveSignaling implements AutoCloseable {
             drawing.put("annotations.clear");
         }
         JSONObject computer = new JSONObject().put("platform", platform.wire)
-            .put("reasoning_effort", "low").put("command_extensions", new JSONArray().put("hangup"))
+            .put("reasoning_effort", effort).put("command_extensions", new JSONArray().put("hangup"))
             .put("timing", new JSONObject().put("sleep_mode", "relative")
                 .put("client_monotonic", true).put("client_action_freshness", true))
             .put("keyboard", new JSONObject().put("keys", new JSONArray())
                 .put("symbolic_hotkeys", new JSONArray()))
             .put("drawing", new JSONObject().put("supported", drawing))
             .put("previews", new JSONArray());
+        JSONObject session = new JSONObject().put("type", "skydive").put("computer", computer).put("input", new JSONArray());
+        if (context != null && !context.isBlank()) session.put("context", context);
         return new JSONObject()
-            .put("session", new JSONObject().put("type", "skydive").put("computer", computer).put("input", new JSONArray()))
+            .put("session", session)
             .put("transport", new JSONObject().put("type", "webrtc").put("dcid", 0).put("sdp", sdp));
     }
 
@@ -158,9 +169,9 @@ final class SkydiveSignaling implements AutoCloseable {
         return (int) ms;
     }
 
-    public Answer answer(String sdp, boolean ink) throws Exception {
+    public Answer answer(String sdp, boolean ink, String effort, String context) throws Exception {
         long deadline = clock.getAsLong() + budget;
-        byte[] body = offer(sdp, PROTOTYPE_PLATFORM, ink).toString().getBytes(StandardCharsets.UTF_8);
+        byte[] body = offer(sdp, PROTOTYPE_PLATFORM, ink, effort, context).toString().getBytes(StandardCharsets.UTF_8);
         ChatCredentials credential = login.current(remaining(deadline));
         HttpsURLConnection request = (HttpsURLConnection) new URL("https://chatgpt.com/realtime/sd").openConnection();
         pending = request;

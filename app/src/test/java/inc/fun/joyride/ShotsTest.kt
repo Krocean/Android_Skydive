@@ -1,0 +1,125 @@
+package inc.`fun`.joyride.skydive
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ShotsTest {
+    private val wide = 60
+    private val high = 120
+    private fun picture(paint: (Int, Int) -> Int) = ByteArray(wide * high) { paint(it % wide, it / wide).toByte() }
+    // Rows of a list. Each has a short label on the left and an empty middle.
+    private fun list(offset: Int) = picture { x, y ->
+        val row = (y + offset) / 12
+        if (x in 4..20 && (y + offset) % 12 in 4..7) (row * 37 + x * 11) % 160 else 240
+    }
+    private fun shots(vararg pictures: Pair<Long, Grid>) = Shots().apply {
+        for ((at, grid) in pictures) Shot(at, 1, grid).let { captured(it); sent(at, it) }
+    }
+    private fun grid(cells: ByteArray, cover: IntArray = IntArray(0)) = Grid(wide, high, cells, cover)
+
+    @Test fun aStillPlaceStaysTheSame() {
+        val s = shots(0L to grid(list(0)), 1000L to grid(list(0)))
+        assertEquals(Spot.SAME, s.compare(s[0]!!, 10, 50, 3))
+    }
+
+    @Test fun aRowThatScrolledAwayUnderItsEmptyPartIsNoticed() {
+        val s = shots(0L to grid(list(0)), 1000L to grid(list(6)))
+        // The middle of the row is blank in both pictures. Its label is not.
+        assertEquals(Spot.CHANGED, s.compare(s[0]!!, 45, 53, 3))
+    }
+
+    @Test fun changesElsewhereDoNotSpoilAnUntouchedPlace() {
+        val clock = list(0).also { for (x in 0 until wide) it[x] = 0 }
+        val s = shots(0L to grid(list(0)), 1000L to grid(clock))
+        assertEquals(Spot.SAME, s.compare(s[0]!!, 10, 80, 3))
+        assertEquals(Spot.CHANGED, s.compare(s[0]!!, 10, 1, 3))
+    }
+
+    @Test fun oneDigitIsAChangeButTheTextCursorIsNot() {
+        fun mark(xs: IntRange, ys: IntRange) = grid(list(0).also { for (y in ys) for (x in xs) it[y * wide + x] = 0 })
+        val digit = shots(0L to grid(list(0)), 1000L to mark(43..45, 49..50))
+        assertEquals(Spot.CHANGED, digit.compare(digit[0]!!, 45, 50, 6))
+        val caret = shots(0L to grid(list(0)), 1000L to mark(43..44, 47..52))
+        assertEquals(Spot.SAME, caret.compare(caret[0]!!, 45, 50, 6))
+    }
+
+    @Test fun joyridesOwnCursorIsNotAChange() {
+        val marked = list(0).also { for (y in 48..52) for (x in 8..12) it[y * wide + x] = 0 }
+        val cover = intArrayOf(8, 48, 13, 53)
+        val s = shots(0L to grid(list(0)), 1000L to grid(marked, cover))
+        assertEquals(Spot.SAME, s.compare(s[0]!!, 10, 50, 6))
+        assertEquals("only the cursor moved", 0L, s.changedAt)
+    }
+
+    @Test fun aButtonThatLitUpWhilePressedIsStillTheSameButton() {
+        fun lit(shade: Int) = list(0).also { for (y in 44..56) for (x in 30 until wide) it[y * wide + x] = shade.toByte() }
+        val s = shots(0L to grid(list(0)), 1000L to grid(lit(190)), 1400L to grid(list(0)))
+        assertEquals(Spot.SAME, s.compare(s[1000]!!, 45, 50, 3, touchedAt = 900))
+        assertEquals("the picture is not from that press", Spot.CHANGED, s.compare(s[1000]!!, 45, 50, 3, touchedAt = 100))
+        // A dark box that came and went was something else, not a highlight.
+        val other = shots(0L to grid(list(0)), 1000L to grid(lit(40)), 1400L to grid(list(0)))
+        assertEquals(Spot.CHANGED, other.compare(other[1000]!!, 45, 50, 3, touchedAt = 900))
+    }
+
+    @Test fun aVideoWasAlreadyMovingWhenItWasSeen() {
+        fun film(t: Int) = grid(picture { x, y -> if (y in 40..80) (x * 7 + y * 3 + t * 50) % 256 else 200 })
+        val s = shots(*(0..9).map { it * 100L to film(it) }.toTypedArray())
+        assertEquals(Spot.MOVING, s.compare(s[800]!!, 30, 60, 3))
+        assertEquals(Spot.SAME, s.compare(s[800]!!, 30, 100, 3))
+    }
+
+    @Test fun aPageThatWasLoadingAndHasSettledIsAnotherPage() {
+        fun loading(t: Int) = grid(picture { x, y -> (x * 7 + y * 3 + t * 50) % 256 })
+        val still = grid(list(0))
+        val s = shots(*((0..9).map { it * 100L to loading(it) } + (10..20).map { it * 100L to still }).toTypedArray())
+        assertEquals(Spot.CHANGED, s.compare(s[800]!!, 30, 60, 3))
+    }
+
+    @Test fun aHighlightIsNoAnswerToATap() {
+        fun lit(shade: Int) = list(0).also { for (y in 44..56) for (x in 30 until wide) it[y * wide + x] = shade.toByte() }
+        val s = shots(0L to grid(list(0))).apply { touched() }
+        s.captured(Shot(100, 1, grid(lit(190))))
+        assertFalse("only a highlight", s.answered())
+        s.captured(Shot(300, 1, grid(list(0))))
+        assertFalse(s.answered())
+        s.captured(Shot(400, 1, grid(list(6))))
+        assertTrue(s.answered())
+    }
+
+    @Test fun aSecondQuickTapToleratesAHighlightOnly() {
+        fun shade(value: Int) = list(0).also { for (y in 44..56) for (x in 30 until wide) it[y * wide + x] = value.toByte() }
+        assertTrue(shots(0L to grid(list(0)), 80L to grid(shade(190))).let { it.lit(it[0]!!, 45, 50, 3) })
+        assertFalse(shots(0L to grid(list(0)), 80L to grid(shade(40))).let { it.lit(it[0]!!, 45, 50, 3) })
+    }
+
+    @Test fun aTurnedScreenNeverMatches() {
+        val s = shots(0L to grid(list(0)), 1000L to Grid(high, wide, list(0)))
+        assertEquals(Spot.CHANGED, s.compare(s[0]!!, 10, 50, 3))
+    }
+
+    @Test fun oldPicturesAreForgotten() {
+        val s = Shots(3)
+        for (at in 1L..5L) s.sent(at, Shot(at, 1, null))
+        assertNull(s[2])
+        assertNotNull(s[3])
+    }
+
+    @Test fun aPlaceUnderTheCursorIsJudgedByTheLastPictureThatShowedIt() {
+        val cursor = intArrayOf(4, 44, 18, 58)
+        val same = shots(0L to grid(list(0)), 1000L to grid(list(0), cursor), 2000L to grid(list(0)))
+        assertEquals(Spot.SAME, same.compare(same[1000]!!, 10, 50, 3))
+        // It has become something else meanwhile. What the model saw of it cannot be known.
+        val other = shots(0L to grid(list(0)), 1000L to grid(list(0), cursor), 2000L to grid(list(6)))
+        assertEquals(Spot.UNKNOWN, other.compare(other[1000]!!, 10, 50, 3))
+    }
+
+    @Test fun aPictureTakenBeforeTheAppAnsweredIsNotAnAnswer() {
+        val s = shots(0L to grid(list(0)))
+        s.touched()
+        val early = Shot(100, 1, grid(list(0))); s.captured(early)
+        assertFalse(s.answered(early))
+        val late = Shot(400, 1, grid(list(6))); s.captured(late)
+        assertTrue(s.answered(late))
+        assertFalse(s.answered(early))
+    }
+}

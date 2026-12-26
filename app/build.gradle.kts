@@ -11,8 +11,8 @@ android {
         applicationId = "inc.fun.joyride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 28
-        versionName = "0.1.27"
+        versionCode = 29
+        versionName = "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -36,12 +36,18 @@ android {
     }
     buildTypes {
         release {
+            // Installs beside the original Joyride, which is signed with another key.
+            applicationIdSuffix = ".my"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
         }
-        debug { applicationIdSuffix = ".debug" }
+        debug {
+            applicationIdSuffix = ".debug"
+            // The emulator runs the debug build.
+            ndk { abiFilters += "x86_64" }
+        }
     }
 }
 

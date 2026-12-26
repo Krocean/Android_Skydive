@@ -1,0 +1,216 @@
+package inc.`fun`.joyride.skydive
+
+import android.app.SearchManager
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.LauncherApps
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Process
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import inc.`fun`.joyride.R
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/** Finds apps by the name people say, in the phone's language or in English. */
+internal object AppNames {
+    class App(val label: String, val english: String, val component: ComponentName?)
+    private const val INITIALS = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+
+    fun plain(value: String) = value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    fun initials(value: String) = value.map { if (it in '가'..'힣') INITIALS[(it - '가') / 588] else it }.joinToString("")
+
+    private fun rank(query: String, name: String): Int {
+        val plain = plain(name)
+        return when {
+            plain.isEmpty() -> 0
+            plain == query -> 5
+            plain.startsWith(query) -> 4
+            name.lowercase(Locale.ROOT).split(' ', '-', '.').any { plain(it).startsWith(query) } -> 3
+            query.length > 1 && query in plain -> 2
+            query.length > 1 && query.all { it in INITIALS } && query in plain(initials(name)) -> 1
+            // "YouTube app" and "Samsung Notes 앱" still name one app.
+            plain.length > 1 && query.startsWith(plain) && query.removePrefix(plain) in setOf("app", "앱") -> 4
+            else -> 0
+        }
+    }
+
+    fun find(apps: List<App>, text: String, most: Int = 5): List<App> {
+        val query = plain(text)
+        if (query.isEmpty()) return emptyList()
+        return apps.map { it to maxOf(rank(query, it.label), rank(query, it.english)) }.filter { it.second > 0 }
+            .sortedWith(compareBy({ -it.second }, { it.first.label.length }, { it.first.label })).take(most).map { it.first }
+    }
+
+    /** An address typed where a Mac would open it. */
+    fun address(text: String): String? {
+        val value = text.trim()
+        if (value.any { it.isWhitespace() } || '.' !in value) return null
+        if (Regex("(?i)https?://.+").matches(value)) return value
+        return "https://$value".takeIf { Regex("(?i)[a-z0-9-]+(\\.[a-z0-9-]+)*\\.[a-z]{2,}([:/?#].*)?").matches(value) }
+    }
+
+    fun load(context: Context): List<App> {
+        val english = Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }
+        val launcher = context.getSystemService(LauncherApps::class.java)
+        return launcher.getActivityList(null, Process.myUserHandle()).filter { it.componentName.packageName != context.packageName }.map {
+            val label = it.label.toString()
+            val other = runCatching {
+                val app = context.createPackageContext(it.componentName.packageName, 0).createConfigurationContext(english)
+                val id = it.activityInfo.labelRes.takeIf { id -> id != 0 } ?: it.applicationInfo.labelRes
+                if (id == 0) label else app.resources.getString(id)
+            }.getOrDefault(label)
+            App(label, other, it.componentName)
+        }
+    }
+}
+
+/** The model opens apps the way it does on a desktop: the search shortcut, a name, Return. */
+internal class SkydiveFinder(private val context: Context, private val touched: () -> Unit, private val shown: (View?) -> Unit) {
+    private fun dp(v: Int) = (v * context.resources.displayMetrics.density).roundToInt()
+    @Volatile private var apps: List<AppNames.App> = emptyList()
+    private var query = ""
+    private var found: List<AppNames.App> = emptyList()
+    private var panel: LinearLayout? = null
+    val open get() = panel != null
+    fun contains(point: android.graphics.PointF): Boolean {
+        val view = panel ?: return false
+        val at = IntArray(2).also(view::getLocationOnScreen)
+        return point.x.toInt() in at[0]..at[0] + view.width && point.y.toInt() in at[1]..at[1] + view.height
+    }
+    private val expiry = Runnable { close() }
+
+    /** Read the names ahead of time, away from the main thread. */
+    fun prepare() { if (apps.isEmpty()) apps = runCatching { AppNames.load(context) }.getOrDefault(emptyList()) }
+
+    fun show() {
+        query = ""
+        selected = false
+        val view = panel ?: object : LinearLayout(context) {
+            // A real finger stops the model, here as anywhere. Injected touches carry no device.
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                if (event.deviceId > 0 && event.actionMasked == android.view.MotionEvent.ACTION_DOWN) touched()
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xff101014.toInt())
+                cornerRadius = dp(14).toFloat()
+                setStroke(maxOf(1, dp(1)), 0x55ffffff)
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }.also { panel = it; shown(it) }
+        draw(view)
+    }
+
+    fun close() {
+        val view = panel ?: return
+        view.removeCallbacks(expiry)
+        panel = null
+        shown(null)
+    }
+
+    fun type(text: String): Boolean {
+        val view = panel ?: return false
+        if (selected) query = ""
+        selected = false
+        if ('\n' in text) { query += text.substringBefore('\n'); draw(view); return enter() }
+        query += text
+        draw(view)
+        return true
+    }
+
+    fun key(key: String): Reply {
+        val view = panel ?: return Reply.FAILED
+        when (key) {
+            "back" -> { close(); return Reply.DONE }
+            "enter" -> return if (enter()) Reply.DONE else Reply.FAILED
+            "space" -> query += " "
+            "backspace", "delete" -> { query = if (selected) "" else query.dropLast(1); selected = false }
+            "ctrl+a" -> return Reply.DONE.also { selected = true }
+            else -> return Reply.FAILED
+        }
+        draw(view)
+        return Reply.DONE
+    }
+    private var selected = false
+
+    private fun enter(): Boolean {
+        val first = found.firstOrNull()
+        return if (first != null) launch(first) else elsewhere()
+    }
+
+    private fun launch(app: AppNames.App): Boolean {
+        val ok = runCatching {
+            context.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(app.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+        }.isSuccess
+        if (ok) close()
+        return ok
+    }
+
+    // Nothing on the phone has this name. Open it as an address, or hand it to the phone's own search.
+    private fun elsewhere(): Boolean {
+        if (query.isBlank()) return false
+        val address = AppNames.address(query)
+        val intent = if (address != null) Intent(Intent.ACTION_VIEW, Uri.parse(address))
+            else Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, query.trim())
+        return try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            close()
+            true
+        } catch (_: ActivityNotFoundException) { false }
+    }
+
+    private fun draw(view: LinearLayout) {
+        found = AppNames.find(apps, query)
+        view.removeAllViews()
+        view.addView(TextView(context).apply {
+            text = if (query.isEmpty()) context.getString(R.string.finder_hint) else "$query▏"
+            textSize = 20f
+            setTextColor(if (query.isEmpty()) 0xffa6a6b0.toInt() else Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        found.forEachIndexed { i, app -> view.addView(row(app.label, app.component?.let {
+            runCatching { context.packageManager.getActivityIcon(it) }.getOrNull() }, i == 0) { launch(app) }) }
+        if (found.isEmpty() && query.isNotBlank()) {
+            val address = AppNames.address(query)
+            view.addView(row(if (address != null) context.getString(R.string.finder_open, query.trim())
+                else context.getString(R.string.finder_web, query.trim()), null, true) { elsewhere() })
+        }
+        view.removeCallbacks(expiry)
+        view.postDelayed(expiry, IDLE_MS)
+    }
+
+    private fun row(label: String, icon: android.graphics.drawable.Drawable?, first: Boolean, tapped: () -> Unit) =
+        LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            if (first) background = GradientDrawable().apply { setColor(0xff2a2a33.toInt()); cornerRadius = dp(8).toFloat() }
+            if (icon != null) addView(ImageView(context).apply { setImageDrawable(icon) },
+                LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginEnd = dp(12) })
+            addView(TextView(context).apply {
+                text = label
+                textSize = 17f
+                maxLines = 2
+                setTextColor(Color.WHITE)
+            })
+            setOnClickListener { tapped() }
+        }
+
+    private companion object { const val IDLE_MS = 20_000L }
+}

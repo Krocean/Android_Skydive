@@ -12,11 +12,11 @@ import java.util.concurrent.Executors
 
 /** A single queue owns the JS heap. The peer can only supply data, never source. */
 internal class SkydiveCalls(
-    context: Context, private val send: (String) -> Unit,
+    context: Context, private val clock: PictureClock, private val send: (String) -> Unit,
     private val activate: () -> Unit, private val end: (Outcome) -> Unit,
-    private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
+    private val dispatch: (String, JSONObject, (Any) -> Unit) -> Unit,
 ) : AutoCloseable {
-    enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED }
+    enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED, OFFER_REFUSED, LINK_LOST, TIMED_OUT }
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val main = Handler(Looper.getMainLooper())
@@ -33,12 +33,16 @@ internal class SkydiveCalls(
                 js = engine
                 engine.function("randomUUID") { UUID.randomUUID().toString() }
                 engine.function("takeMessage") { current }
+                engine.function("phoneClock") { clock.elapsedMs() }
                 engine.function("utf8Size") { (it[0] as String).toByteArray().size }
                 engine.function("activate") { if (!closed) main.post(activate); Unit }
                 engine.function("endCall") { args ->
                     val outcome = when {
                         args[1] == true -> Outcome.ACCESS_DENIED
                         args.getOrNull(2) == true -> Outcome.LIMITED
+                        args.getOrNull(3) == "SKYDIVE_OFFER" -> Outcome.OFFER_REFUSED
+                        args.getOrNull(3) == "SKYDIVE_LINK" -> Outcome.LINK_LOST
+                        args.getOrNull(3) == "SKYDIVE_TIMEOUT" -> Outcome.TIMED_OUT
                         args[0] == true -> Outcome.FAILED
                         else -> Outcome.FINISHED
                     }
@@ -66,7 +70,7 @@ internal class SkydiveCalls(
                 }
                 fun asset(name: String) = context.assets.open(name).bufferedReader().use { it.readText() }
                 // Node imports are supplied by the embedded host in peer.mjs.
-                val code = listOf("commands", "android", "session", "peer").joinToString("\n") { name ->
+                val code = listOf("commands", "phone", "android", "session", "peer").joinToString("\n") { name ->
                     asset("skydive/$name.mjs").lineSequence().filterNot { it.startsWith("import ") }
                         .joinToString("\n") { it.removePrefix("export ") }
                 }

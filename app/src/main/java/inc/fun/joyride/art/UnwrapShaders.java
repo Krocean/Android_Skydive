@@ -288,22 +288,7 @@ final class UnwrapShaders {
         out vec4 color;
         void main() {
             float d = length(uv);
-            if (pulse < -2.5) {
-                // Polished blue button. Reflect a narrow softbox along its upper rim.
-                float r = d / .488;
-                float edge = 1. - smoothstep(.994, 1., r);
-                float rim = smoothstep(.91,1.,r);
-                float light = clamp(.5 - uv.y - .35*uv.x,0.,1.);
-                vec3 base = mix(vec3(.055,.17,.55), vec3(.14,.54,1.),light);
-                base += vec3(.035,.095,.18)*(1.-r*r);
-                base *= 1.-.45*rim;
-                base += vec3(.40,.68,1.) * rim * (.18 + .75*light);
-                base += vec3(.42,.53,.65)*(1.-smoothstep(.0,.012,abs(r-.98)))*light;
-                vec2 shadow = uv - vec2(-.04,.016);
-                base *= 1.-.34*exp(-24.*dot(shadow, shadow));
-                if (pulse < -3.5) base = vec3(base.b, .59*base.g, .78*base.g);
-                color = vec4(base*edge,1.);
-            } else if (pulse < 0.) {
+            if (pulse < 0.) {
                 // A grazing pool of light on the black floor and a tighter contact shadow on impact.
                 float pool = max(0., exp(-4.5*d*d) - .012);
                 vec2 contact = vec2((uv.x - floorLight.y)*floorLight.z, uv.y*7.4);

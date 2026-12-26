@@ -7,13 +7,16 @@
     <string name="controls_wait">Connecting to Joyride Controls…</string>
     <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
-    <string name="more_options">More options</string>
+    <string name="home_credit">Based on Joyride by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
     <string name="widget_name">Start Joyride</string>
     <string name="widget_description">Start a voice session with Joy.</string>
     <string name="add_widget">Add Widget to Home</string>
+    <string name="assist_key">Start with the side key</string>
+    <string name="assist_key_help">1. Open the assistant setting and choose %1$s as the digital assistant app.\n\n2. Hold the side key to start. Hold it again to stop.\n\nOn a Galaxy, if another assistant or the power menu appears, set Settings → Advanced features → Side button → Long press to Digital assistant.</string>
+    <string name="assist_key_open">Open setting</string>
+    <string name="close">Close</string>
     <string name="add_tile">Add to Quick Settings</string>
     <string name="tile_active">Active</string>
     <string name="tile_inactive">Inactive</string>
@@ -29,7 +32,7 @@
     <string name="connecting_muted">Connecting with microphone muted…</string>
     <string name="voice_greeting">"Let's ride!"</string>
     <string name="working">Working</string>
-    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Joyride and tap Stop to end control.</string>
+    <string name="access">During a session, Joyride reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Tap the state at the top of the screen to stop.</string>
     <string name="meet_joy">Open the foil pouch to meet Joy</string>
     <string name="greeting">"Hi, I'm Joy."</string>
     <string name="sharing_notice">While in use, Joyride shares microphone and screen input with ChatGPT.</string>
@@ -42,11 +45,132 @@
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
     <string name="start_voice">Start Joyride with voice</string>
+    <string name="sign_about">Joyride: %1$s. Microphone and stop.</string>
     <string name="stop_session">Stop Joyride</string>
     <string name="session_active">Joyride is active</string>
     <string name="sign_in_channel">Sign-in</string>
     <string name="signing_in">Signing in to ChatGPT…</string>
     <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
-    <string name="pill_timeout">Max session length hit</string>
+    <string name="pill_timeout">The 10-minute limit is up. Start again to go on.</string>
+    <string name="session_note">Touch the screen to pause</string>
+    <string name="state_connecting">Connecting</string>
+    <string name="state_listening">Listening</string>
+    <string name="state_working">Working</string>
+    <string name="state_paused">Paused</string>
+    <string name="state_muted">Muted</string>
+    <string name="state_offline">Reconnecting</string>
+    <string name="finder_hint">App name</string>
+    <string name="finder_open">Open %1$s</string>
+    <string name="finder_web">Search the web for %1$s</string>
+    <string name="end_slow">Connecting took too long. Check your internet and start again.</string>
+    <string name="end_link">The connection was lost. Check your internet and start again.</string>
+    <string name="end_reach">Couldn’t reach ChatGPT. Check your internet and start again.</string>
+    <string name="end_locked">The screen turned off, so the session ended. Turn it on and start again.</string>
+    <string name="end_start">Screen sharing didn’t start. Start again.</string>
+    <string name="end_video">The screen couldn’t be sent. Start again.</string>
+    <string name="end_microphone">The microphone didn’t change. See if another app is using it and start again.</string>
+    <string name="end_failed">ChatGPT ended the session. Start again.</string>
+    <string name="end_server">ChatGPT isn’t accepting sessions now. Try again in a moment.</string>
+    <string name="end_limit">You’ve used your Skydive limit. Start again once it resets.</string>
+    <string name="end_sign_in">You are signed out. In Joyride, open Settings and choose Switch account or workspace.</string>
+    <string name="depth">Thinking</string>
+    <string name="depth_quick">Quick</string>
+    <string name="depth_quick_detail">For short, simple requests</string>
+    <string name="depth_even">Balanced</string>
+    <string name="depth_even_detail">Between speed and care</string>
+    <string name="depth_deep">Deep</string>
+    <string name="depth_deep_detail">For longer tasks. A little slower</string>
+    <string name="next">Next</string>
+    <string name="back">Back</string>
+    <string name="skip">Skip for now</string>
+    <string name="start">Start</string>
+    <string name="stop">Stop</string>
+    <string name="join_discord">Join our Discord</string>
+    <string name="open_package">Drag the blue dot to open the package</string>
+    <string name="intro_do">"You can ask me to do anything on your phone and I can do it "</string>
+    <string name="sign_in_title">I\'m powered by ChatGPT</string>
+    <string name="sign_in_button">Sign in with ChatGPT</string>
+    <string name="sign_in_continue">Continue</string>
+    <string name="sign_in_resume">Continue sign-in</string>
+    <string name="sign_in_opening">Opening sign-in…</string>
+    <string name="sign_in_finishing">Finishing sign-in…</string>
+    <string name="sign_in_browser">Finish sign-in in your browser, then return here.</string>
+    <string name="access_title">I can use any app you ask me to</string>
+    <string name="access_done">You can turn off %1$s in Accessibility at any time.</string>
+    <string name="access_button">Enable app access</string>
+    <string name="need_browser">A web browser is required.</string>
+    <string name="error_denied">Sign-in didn’t complete. Try again.</string>
+    <string name="error_host">Couldn’t reach OpenAI. Check your connection and try again.</string>
+    <string name="error_timeout">Sign-in timed out. Try again.</string>
+    <string name="error_exchange">OpenAI couldn’t complete sign-in. Try again in a moment.</string>
+    <string name="error_browser">Sign-in didn’t finish. Check your browser and try again.</string>
+    <string name="hold_app">Touch and hold Joyride, then tap App info.</string>
+    <string name="open_settings">Open Accessibility in Android Settings.</string>
+    <string name="need_microphone">Allow microphone access to start a voice session.</string>
+    <string name="microphone_blocked">The microphone is blocked</string>
+    <string name="microphone_blocked_note">In App info, open Permissions → Microphone and choose Allow only while using the app. Then start again.</string>
+    <string name="intro_fast">really, really fast.</string>
+
+    <string name="brand">Joyride</string>
+    <string name="say_this">Try saying</string>
+    <string name="settings">Settings</string>
+    <string name="settings_start">Start and stop faster</string>
+    <string name="settings_look">Make it yours</string>
+    <string name="settings_account">Account</string>
+    <string name="settings_more">More</string>
+    <string name="assist_key_note">Hold to start. Hold again to stop</string>
+    <string name="add_widget_note">Tap your cursor to start right away</string>
+    <string name="add_tile_note">Start and stop from the notification shade</string>
+    <string name="notice">Stop from a notification</string>
+    <string name="notice_note">Shows Stop and Mute while a session is on</string>
+    <string name="notice_on">It will show from the next session.</string>
+    <string name="cursor_change_note">Pick a shape, color and size, or use your own photo</string>
+    <string name="switch_account_note">Sign in to ChatGPT again</string>
+    <string name="version">Version %1$s</string>
+    <string name="cursor">Cursor</string>
+    <string name="cursor_change">Change the cursor</string>
+    <string name="cursor_reset">Reset</string>
+    <string name="cursor_stage">Cursor preview</string>
+    <string name="cursor_try">Touch the preview to move the cursor at its real size</string>
+    <string name="cursor_shape">Shape</string>
+    <string name="cursor_color">Color</string>
+    <string name="cursor_hue">Any color</string>
+    <string name="cursor_size">Size</string>
+    <string name="cursor_size_now">%1$d%%</string>
+    <string name="cursor_press">When it taps</string>
+    <string name="cursor_eyes">Eyes</string>
+    <string name="shape_joy">Joy</string>
+    <string name="shape_arrow">Arrow</string>
+    <string name="shape_hand">Hand</string>
+    <string name="shape_drop">Drop</string>
+    <string name="shape_heart">Heart</string>
+    <string name="shape_star">Star</string>
+    <string name="shape_own">My photo</string>
+    <string name="shape_own_change">Change photo</string>
+    <string name="shape_own_reading">Reading</string>
+    <string name="press_ring">Ring</string>
+    <string name="press_dot">Dot</string>
+    <string name="press_none">None</string>
+    <string name="picture_failed">That photo could not be made into a cursor. Please choose another.</string>
+    <string-array name="sayings">
+        <item>Text that I\'m running late</item>
+        <item>Play lo-fi on YouTube</item>
+        <item>Wake me up at seven</item>
+        <item>Find the way home</item>
+        <item>Show yesterday\'s photos</item>
+        <item>Find an open pharmacy</item>
+    </string-array>
+    <string-array name="tints">
+        <item>White</item>
+        <item>Ink</item>
+        <item>Sky</item>
+        <item>Blue</item>
+        <item>Green</item>
+        <item>Yellow</item>
+        <item>Orange</item>
+        <item>Red</item>
+        <item>Pink</item>
+        <item>Violet</item>
+    </string-array>
 </resources>

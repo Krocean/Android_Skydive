@@ -34,7 +34,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
     private final UnwrapMotion.ObjectPose[] tiles;
     private int effects, cell;
     private float size, age, speed;
-    volatile boolean live;
 
     UnwrapRenderer(Resources resources, UnwrapMotion motion, Scene scene, Consumer<String> failed) {
         this.resources = resources;
@@ -118,7 +117,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
                     orbit.resize(w, h);
                     orbit.advance(0, android.animation.ValueAnimator.areAnimatorsEnabled());
                 }
-                case HOME -> motion.layout(h*.414f, size*.506f);
                 case WELCOME -> { /* Layout follows the measured greeting. */ }
             }
         }
@@ -134,7 +132,6 @@ final class UnwrapRenderer implements GLSurfaceView.Renderer {
         }
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         UnwrapMotion.ObjectPose pouch = frame.bag, character = frame.cursor;
-        if (scene == Scene.HOME) overlay(width*.5f, height*.5f, size, size, live ? -4 : -3);
         if (frame.glow > 0) {
             float pool = Math.min(width * .54f, height * .41f);
             overlay(width * .5f, frame.floor, pool, pool * .174f, -1 - frame.contact);

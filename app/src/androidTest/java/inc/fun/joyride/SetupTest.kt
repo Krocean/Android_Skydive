@@ -12,23 +12,25 @@ import android.service.quicksettings.TileService
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.style.CharacterStyle
-import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
-import android.view.inspector.WindowInspector
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ListView
 import android.widget.TextView
 import android.widget.VideoView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import inc.`fun`.joyride.art.Choice
+import inc.`fun`.joyride.art.CursorView
 import inc.`fun`.joyride.art.HomeView
 import inc.`fun`.joyride.art.GalaxyGuideView
+import inc.`fun`.joyride.art.SettingsView
 import inc.`fun`.joyride.art.SetupView
 import inc.`fun`.joyride.art.WelcomeView
 import inc.`fun`.joyride.art.dp
+import inc.`fun`.joyride.skydive.CursorStyle
+import inc.`fun`.joyride.skydive.SkydiveOffer
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import java.util.Locale
 import org.junit.Assert.*
@@ -36,9 +38,11 @@ import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 class SetupTest {
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val context = English.context
     private val setup = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
     private val account = context.getSharedPreferences("account", Context.MODE_PRIVATE)
+
+    companion object { @JvmStatic @get:org.junit.ClassRule val english = English() }
 
     // Simulate only the presence of an account. No browser, network, access grant or projection.
     private fun withSetup(welcomed: Boolean, signedIn: Boolean, finished: Boolean = false, body: () -> Unit) {
@@ -79,7 +83,7 @@ class SetupTest {
         fail("Never saw $text")
     }
 
-    @Test fun bottomButtonsAndCaptionBaselinesMatchAcrossPages() {
+    @Test fun theLastButtonEndsAtTheSameHeightOnEveryPage() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val width = context.dp(412)
             val height = context.dp(860)
@@ -95,13 +99,12 @@ class SetupTest {
             val welcome = WelcomeView(context, false) {}
             val signIn = SetupView(context, false, {}, {}, {}).apply { show("ChatGPT", "", "Sign in with ChatGPT") }
             val access = SetupView(context, true, {}, {}, {}).apply { show("Apps", "", "Enable app access", true) }
-            val home = HomeView(context, {}, {}, {})
+            val home = HomeView(context, {}, {}, {}, {}).apply { show(false, false, "") }
             val next = welcome.footer("Next")
-            assertEquals(height - context.dp(24), next.bottom)
+            assertEquals(height - context.dp(16), next.bottom)
             assertEquals(next, signIn.footer("Sign in with ChatGPT"))
-            assertEquals(next, access.footer("Skip for now"))
-            assertEquals(welcome.footer("Drag the blue dot to open the package").top,
-                home.footer(context.getString(R.string.home_credit)).top)
+            assertEquals(next.bottom, access.footer("Skip for now").bottom)
+            assertEquals(next.bottom, home.footer("Start").bottom)
         }
     }
 
@@ -118,24 +121,24 @@ class SetupTest {
                     assertTrue(button.performClick())
                 }
                 fun help(retry: Boolean) = view.showAccessHelp(retry, { taps.add("info") }, { taps.add("guide") }, profile)
-                view.show("I can use any app you ask me to", "", "Enable app access", canSkip = true)
+                view.show("제목", "", "앱 조작 허용", canSkip = true)
                 assertTrue(view.descendants().none { it is GalaxyGuideView || it is VideoView })
-                press("Skip for now")
-                press("Enable app access")
+                press(korean.getString(R.string.skip))
+                press("앱 조작 허용")
                 help(false)
                 val animation = view.descendants().filterIsInstance<GalaxyGuideView>().single()
                 help(false)
                 assertSame(animation, view.descendants().filterIsInstance<GalaxyGuideView>().single())
                 assertTrue(view.descendants().none { it is VideoView })
-                press("Open Accessibility")
-                press("Open App info")
+                press(korean.getString(R.string.open_accessibility))
+                press(korean.getString(R.string.open_app_info))
                 help(true)
                 assertTrue(view.descendants().none { it is GalaxyGuideView || it is VideoView })
-                assertTrue(view.descendants().filterIsInstance<TextView>().any { "Scroll to Installed apps" in it.text })
-                press("Open Accessibility")
-                press("Still blocked?")
+                assertTrue(view.descendants().filterIsInstance<TextView>().any { korean.getString(R.string.galaxy_installed_apps) in it.text })
+                press(korean.getString(R.string.open_accessibility))
+                press(korean.getString(R.string.still_blocked))
                 help(false)
-                press("Open App info")
+                press(korean.getString(R.string.open_app_info))
                 assertEquals(1, view.descendants().count { it is GalaxyGuideView })
                 assertEquals(listOf("skip", "access", "access", "info", "access", "guide", "info"), taps)
             }
@@ -153,14 +156,14 @@ class SetupTest {
         }
     }
 
-    @Test fun homeCreditLinksOnlyFunIncToItsProfile() {
+    @Test fun settingsCreditLinksOnlyFunIncToItsProfile() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             var opened: Intent? = null
             val host = object : ContextWrapper(context) {
                 override fun startActivity(intent: Intent) { opened = intent }
             }
-            val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
-                .single { it.text.toString() == "An experiment by fun.inc\nNot affiliated with OpenAI" }
+            val credit = SettingsView(host, {}, emptyList(), "").descendants().filterIsInstance<TextView>()
+                .single { it.text.toString() == "Based on Joyride by fun.inc\nNot affiliated with OpenAI" }
             val text = credit.text as Spanned
             val link = credit.urls.single()
             assertEquals("fun.inc", text.toString().substring(text.getSpanStart(link), text.getSpanEnd(link)))
@@ -217,7 +220,6 @@ class SetupTest {
                 assertTrue(eligibility.movementMethod is LinkMovementMethod)
                 assertEquals("https://openai.com/index/meet-skydive/", eligibility.urls.single().url)
                 assertTrue(context.getString(R.string.switch_account) in texts)
-                assertTrue("Join our Discord" in texts)
                 assertFalse("Back to home" in texts)
                 assertTrue(home.descendants().none { it is Button && it.text == "Start" && it.parent is View &&
                     (it.parent as View).visibility == View.VISIBLE })
@@ -248,7 +250,6 @@ class SetupTest {
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
                 assertEquals("Start Joyride with voice", start.contentDescription)
-                assertTrue(start.isLongClickable)
                 start.performClick()
                 assertTrue(a.button("Enable app access").isEnabled)
                 a.button("Skip for now").performClick()
@@ -257,33 +258,92 @@ class SetupTest {
         }
     }
 
-    @Test fun bothShortcutsOpenTheSameMenuBelowMoreOptions() = withSetup(true, true, true) {
-        for (longPress in listOf(false, true)) {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                scenario.onActivity { a ->
-                    val anchor = a.controls().single { it.contentDescription == "More options" }
-                    if (longPress) assertTrue(a.button("Start").performLongClick())
-                    else assertTrue(anchor.performClick())
-                }
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-                scenario.onActivity { a ->
-                    val list = WindowInspector.getGlobalWindowViews().asSequence()
-                        .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
-                    val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Add Widget to Home", "Add to Quick Settings", "Replay setup",
-                        "Switch account or workspace", "Sign out"), labels)
-                    val anchor = a.controls().single { it.contentDescription == "More options" }
-                    val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)
-                    val menuPosition = IntArray(2).also(list::getLocationOnScreen)
-                    val gap = menuPosition[1] - buttonPosition[1] - anchor.height
-                    assertTrue("Gap below the options button was $gap px", gap in 0..a.dp(16))
-                    val replay = labels.indexOf("Replay setup")
-                    assertTrue(list.performItemClick(list.getChildAt(replay), replay, list.getItemIdAtPosition(replay)))
-                    assertFalse("The popup should close immediately", list.isAttachedToWindow)
-                }
-                scenario.onActivity { a -> assertTrue(a.controls().any { it is WelcomeView }) }
+    @Test fun settingsAndTheCursorPageAreOneTapFromHomeAndLeadBack() = withSetup(true, true, true) {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { a ->
+                a.controls().single { it.contentDescription == "Settings" }.performClick()
+                val rows = a.controls().filter { it.isClickable && it is ViewGroup }.map { it.contentDescription.toString().substringBefore('\n') }.toList()
+                assertEquals(listOf("Start with the side key", "Add Widget to Home", "Add to Quick Settings", "Stop from a notification", "Change the cursor",
+                    "Switch account or workspace", "Sign out", "Replay setup", "Join our Discord"), rows)
+                a.controls().single { it.contentDescription == "Back" }.performClick()
+                a.controls().single { it.contentDescription == "Change the cursor" }.performClick()
+                assertEquals(1, a.controls().count { it is CursorView })
+            }
+            scenario.recreate()
+            scenario.onActivity { a ->
+                assertEquals(1, a.controls().count { it is CursorView })
+                a.controls().single { it.contentDescription == "Back" }.performClick()
+                assertTrue(a.button("Start").isShown)
             }
         }
+    }
+
+    @Test fun theCursorKeepsWhatTheUserChose() {
+        val store = CursorStyle.store(context)
+        val saved = CursorStyle.of(context)
+        try {
+            store.edit().clear().commit()
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                var told = 0
+                val page = CursorView(context, {}, { told++ }) {}
+                fun press(name: String) = assertTrue(page.descendants().single { it.contentDescription == name && it.isClickable }.performClick())
+                press("Star"); press("Orange"); press("When it taps: Dot")
+                assertEquals(3, told)
+                val style = CursorStyle.of(context)
+                assertEquals(CursorStyle.Shape.STAR, style.shape)
+                assertEquals(0xffff7a2e.toInt(), style.tint)
+                assertEquals(CursorStyle.Press.DOT, style.press)
+                // The app takes the color of the cursor, and white leaves it the color of the icon.
+                assertEquals(style.tint, style.accent)
+                press("White")
+                assertEquals(CursorStyle.SKY, CursorStyle.of(context).accent)
+                for (shape in CursorStyle.Shape.entries.filter { it != CursorStyle.Shape.OWN }) for (tint in CursorStyle.TINTS) {
+                    val picture = CursorStyle(shape, tint).picture(context, 96)
+                    // There is something of it right below and beside the tip, and nothing much above.
+                    assertTrue("$shape", picture.getPixel((shape.tip.x * 96 + 4).toInt(), (shape.tip.y * 96 + 6).toInt()) ushr 24 > 100)
+                    assertTrue("$shape", picture.getPixel(94, 1) ushr 24 < 20)
+                }
+            }
+        } finally { saved.save(context) }
+    }
+
+    @Test fun aPhotoStaysReadyAfterAnotherShapeIsChosen() {
+        val saved = CursorStyle.of(context)
+        val photo = java.io.File(context.cacheDir, "photo.png")
+        val kept = java.io.File(context.filesDir, "cursor.png")
+        org.junit.Assume.assumeFalse("A real photo is in use", kept.exists())
+        try {
+            val picture = android.graphics.Bitmap.createBitmap(300, 900, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.RED) }
+            photo.outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            assertNull(CursorStyle.adopt(context, android.net.Uri.fromFile(photo)) { false })
+            assertFalse(kept.exists())
+            val own = requireNotNull(CursorStyle.adopt(context, android.net.Uri.fromFile(photo)))
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                var asked = 0
+                val page = CursorView(context, {}, {}) { asked++ }
+                fun press(name: String) = assertTrue(page.descendants().single { it.contentDescription == name && it.isClickable }.performClick())
+                press("Star"); press("My photo")
+                assertEquals(own, CursorStyle.of(context))
+                assertTrue(page.descendants().filterIsInstance<Button>().single { it.text == context.getString(R.string.cursor_reset) }.performClick())
+                assertEquals(CursorStyle.Shape.JOY, CursorStyle.of(context).shape)
+                press("My photo")
+                assertEquals(CursorStyle.Shape.OWN to own.tip, CursorStyle.of(context).let { it.shape to it.tip })
+                assertEquals(0, asked)
+                press("Change photo")
+                assertEquals(1, asked)
+            }
+        } finally { photo.delete(); kept.delete(); saved.save(context) }
+    }
+
+    @Test fun thinkingDepthIsChosenOnHomeWithOneTap() {
+        val saved = SkydiveOffer.depth(context)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val choice = HomeView(context, {}, {}, {}, {}).descendants().filterIsInstance<Choice>().single()
+                assertTrue(choice.descendants().single { it.contentDescription == "Thinking: Quick" }.performClick())
+                assertEquals(SkydiveOffer.Depth.QUICK, SkydiveOffer.depth(context))
+            }
+        } finally { SkydiveOffer.choose(context, saved) }
     }
 
     @Test fun widgetOfferAppearsAtMostOnceAndSkipsExistingWidgets() = withSetup(true, true, true) {
@@ -296,6 +356,17 @@ class SetupTest {
             StartWidget.takeOffer(context, setup))
         StartWidget.sessionCompleted(context)
         assertFalse(StartWidget.takeOffer(context, setup))
+    }
+
+    @Test fun theAssistantKeyOpensJoyrideAndAsksForNothingElse() {
+        val query = Intent(Intent.ACTION_ASSIST).setPackage(context.packageName)
+        val key = context.packageManager.queryIntentActivities(query, 0).single().activityInfo
+        assertEquals("${context.packageName}.AssistStart", key.name)
+        assertTrue(key.exported)
+        // The widget's own entrance stays closed to other apps.
+        val widget = context.packageManager.getActivityInfo(
+            android.content.ComponentName(context, "${context.packageName}.WidgetStart"), 0)
+        assertFalse(widget.exported)
     }
 
     @Test fun quickSettingsTileIsDiscoverableAndSystemProtected() {
@@ -336,8 +407,10 @@ class SetupTest {
         val provider = AppWidgetManager.getInstance(context).installedProviders
             .single { it.provider.packageName == context.packageName }
         assertEquals(context.getString(R.string.app_name), context.applicationInfo.loadLabel(context.packageManager).toString())
-        assertEquals("Start Joyride", provider.loadLabel(context.packageManager))
-        assertEquals("Start a voice session with Joy.", provider.loadDescription(context).toString())
+        // The launcher reads these in the phone's own language.
+        fun told(text: Int) = context.packageManager.getText(context.packageName, text, null).toString()
+        assertEquals(told(R.string.widget_name), provider.loadLabel(context.packageManager))
+        assertEquals(told(R.string.widget_description), provider.loadDescription(context).toString())
         assertEquals(1, provider.targetCellWidth)
         assertEquals(1, provider.targetCellHeight)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->

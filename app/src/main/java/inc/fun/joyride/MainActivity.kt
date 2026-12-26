@@ -2,7 +2,7 @@ package inc.`fun`.joyride
 
 import android.Manifest
 import android.animation.ValueAnimator
-import android.app.AlertDialog
+import android.app.Dialog
 import android.app.StatusBarManager
 import android.content.*
 import android.content.pm.ApplicationInfo
@@ -25,9 +25,12 @@ import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.skydive.CursorStyle
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
@@ -41,7 +44,7 @@ class MainActivity : ComponentActivity() {
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
         if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
     }
-    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
+    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME, SETTINGS, CURSOR }
     private val login by lazy { ChatLogin(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = SkydiveForeground.active != null
@@ -65,12 +68,20 @@ class MainActivity : ComponentActivity() {
     private var accessDenied = false
     private var widgetStart = false
     private var offerWidget = false
+    /** The page that led to the cursor. */
+    private var cursorFrom = Page.HOME
     private var pendingStart = false
-    private var popup: PopupMenu? = null
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
+    private val askNotice = registerForActivityResult(ActivityResultContracts.RequestPermission()) { given ->
+        if (given) Toast.makeText(this, R.string.notice_on, Toast.LENGTH_LONG).show()
+        // Android no longer asks after two refusals. Its own page still can.
+        else if (!shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) noticeSettings()
+    }
+    private val pickPicture = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) adopt(uri) }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        shown = java.lang.ref.WeakReference(this)
         container = ScrollView(this).apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
@@ -92,6 +103,7 @@ class MainActivity : ComponentActivity() {
         controlsWait.deadline = state?.getLong("controlsDeadline") ?: 0L
         accessDenied = state?.getBoolean("accessDenied") == true
         widgetStart = state?.getBoolean("widgetStart") ?: isWidgetStart(intent)
+        cursorFrom = state?.getString("cursorFrom")?.let(Page::valueOf) ?: Page.HOME
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
@@ -101,6 +113,12 @@ class MainActivity : ComponentActivity() {
             !setup.getBoolean("finished", false) -> Page.ACCESS
             else -> Page.HOME
         })
+        // The screen may have been cleared away during the session. The key still ends it.
+        if (state == null && isAssist(intent) && live) {
+            widgetStart = false
+            SkydiveForeground.active?.end()
+            moveTaskToBack(true)
+        }
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -111,6 +129,7 @@ class MainActivity : ComponentActivity() {
         out.putString("accessStep", accessStep.name)
         out.putBoolean("accessDenied", accessDenied)
         out.putBoolean("widgetStart", widgetStart)
+        out.putString("cursorFrom", cursorFrom.name)
         out.putBoolean("pendingStart", pendingStart)
         out.putLong("controlsDeadline", controlsWait.deadline)
     }
@@ -118,7 +137,9 @@ class MainActivity : ComponentActivity() {
     private fun show(next: Page, rebuild: Boolean = false) {
         if (::page.isInitialized && page == next && !rebuild) return
         offerWidget = false
+        val was = if (::page.isInitialized) page else null
         page = next
+        if (next == Page.CURSOR && was != null) cursorFrom = if (was == Page.SETTINGS) was else Page.HOME
         val intro = (current as? WelcomeView)?.takeIf {
             next == Page.SIGN_IN && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
         }
@@ -133,8 +154,14 @@ class MainActivity : ComponentActivity() {
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
+            }, { if (!pendingStart && !signing) show(Page.SETTINGS) }, { show(Page.CURSOR) },
+                { SkydiveForeground.active?.let { session -> session.muted?.let { session.setMicrophoneMuted(!it) } } })
+            Page.SETTINGS -> SettingsView(this, ::goBack, settings(), version())
+            Page.CURSOR -> CursorView(this, ::goBack, { StartWidget.refresh(this) }) {
+                pickPicture.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         }
+        val arrives = pages.childCount == 0 && was != null && was != next && ValueAnimator.areAnimatorsEnabled()
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
             // Cover the greeting in place. Joy stays at his final pose until the new page passes.
@@ -144,9 +171,14 @@ class MainActivity : ComponentActivity() {
             screen.animate().translationX(0f).setDuration(300).setInterpolator(DecelerateInterpolator())
                 .withEndAction { pages.removeView(intro) }.start()
         }
+        if (arrives) {
+            screen.alpha = 0f
+            screen.translationY = dp(14).toFloat()
+            screen.animate().alpha(1f).translationY(0f).setDuration(200).setInterpolator(DecelerateInterpolator()).start()
+        }
         container.scrollTo(0, 0)
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
+        if (next != Page.WELCOME && next != Page.HOME)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         refresh()
     }
@@ -165,6 +197,8 @@ class MainActivity : ComponentActivity() {
                     AccessStep.INTRO -> if (pendingStart) skip() else show(Page.SIGN_IN)
                 }
             }
+            Page.SETTINGS -> show(Page.HOME)
+            Page.CURSOR -> show(cursorFrom)
             else -> Unit
         }
     }
@@ -191,22 +225,23 @@ class MainActivity : ComponentActivity() {
         }
         if (page == Page.ACCESS && (accessStep != AccessStep.INTRO || pendingStart) && controlsEnabled) return finishSetup()
         when (val view = current) {
+            is CursorView -> view.reload(reading > 0)
             is SetupView -> if (page == Page.SIGN_IN) {
-                val title = "I'm powered by ChatGPT"
-                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), "Finishing sign-in…", busy = true)
-                else if (signing) view.show(title, "Finish sign-in in your browser, then return here.",
-                    if (browserUrl == null) "Opening sign-in…" else "Continue sign-in", busy = browserUrl == null)
+                val title = getString(R.string.sign_in_title)
+                if (finishingLogin) view.show(title, getString(R.string.sharing_notice), getString(R.string.sign_in_finishing), busy = true)
+                else if (signing) view.show(title, getString(R.string.sign_in_browser),
+                    getString(if (browserUrl == null) R.string.sign_in_opening else R.string.sign_in_resume), busy = browserUrl == null)
                 else view.show(title,
                     signInError ?: getString(R.string.sharing_notice),
-                    if (login.signedIn) "Continue" else "Sign in with ChatGPT")
+                    getString(if (login.signedIn) R.string.sign_in_continue else R.string.sign_in_button))
             } else {
-                val title = "I can use any app you ask me to"
+                val title = getString(R.string.access_title)
                 val controls = getString(R.string.controls_name)
-                if (controlsEnabled) view.show(title, "You can turn off $controls in Accessibility at any time.", "Continue")
+                if (controlsEnabled) view.show(title, getString(R.string.access_done, controls), getString(R.string.sign_in_continue))
                 else if (accessStep != AccessStep.INTRO)
                     view.showAccessHelp(accessStep == AccessStep.RETRY, ::openAppInfo, ::showAccessGuide, accessGuide)
                 else view.show(title, getString(R.string.enable_controls, controls),
-                    "Enable app access", canSkip = true)
+                    getString(R.string.access_button), canSkip = true)
             }
             is HomeView -> {
                 if ((accessDenied || awaitingLogin) && !live) {
@@ -234,7 +269,7 @@ class MainActivity : ComponentActivity() {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
                 val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
-                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
+                view.show(live, pendingStart, status, SkydiveForeground.active?.muted, if (offerWidget) ::addWidget else null)
             }
         }
     }
@@ -243,7 +278,7 @@ class MainActivity : ComponentActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.need_browser, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -271,7 +306,7 @@ class MainActivity : ComponentActivity() {
             try {
                 browserUrl?.let { openSignIn(it) }
             } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.need_browser, Toast.LENGTH_LONG).show()
             }
             return
         }
@@ -313,12 +348,12 @@ class MainActivity : ComponentActivity() {
                 finishingLogin = false
                 signInError = when (failure) {
                     null -> null
-                    is ActivityNotFoundException -> "A web browser is required."
-                    is ChatLogin.Denied -> "Sign-in didn’t complete. Try again."
-                    is UnknownHostException -> "Couldn’t reach OpenAI. Check your connection and try again."
-                    is TimeoutCancellationException, is java.net.SocketTimeoutException -> "Sign-in timed out. Try again."
-                    is ChatLogin.ExchangeFailed -> "OpenAI couldn’t complete sign-in (HTTP ${failure.status}). Try again."
-                    else -> "Sign-in didn’t finish. Check your browser and try again."
+                    is ActivityNotFoundException -> app.getString(R.string.need_browser)
+                    is ChatLogin.Denied -> app.getString(R.string.error_denied)
+                    is UnknownHostException -> app.getString(R.string.error_host)
+                    is TimeoutCancellationException, is java.net.SocketTimeoutException -> app.getString(R.string.error_timeout)
+                    is ChatLogin.ExchangeFailed -> app.getString(R.string.error_exchange)
+                    else -> app.getString(R.string.error_browser)
                 }
                 if (failure != null) android.util.Log.w("Joyride", "Sign-in failed: " + failure.javaClass.simpleName)
                 visible.value?.refresh()
@@ -336,7 +371,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
             accessStep = AccessStep.RETRY
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Touch and hold Joyride, then tap App info.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.hold_app, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -351,7 +386,7 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, getString(hint, getString(R.string.controls_name)),
                 Toast.LENGTH_LONG).show()
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, R.string.open_settings, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -373,8 +408,7 @@ class MainActivity : ComponentActivity() {
         offerWidget = false
         refresh()
         if (!StartWidget.requestPin(this, setup)) {
-            dialog = AlertDialog.Builder(this).setTitle(R.string.add_widget).setMessage(R.string.manual_widget)
-                .setPositiveButton(android.R.string.ok, null).show()
+            tell(R.string.add_widget, getString(R.string.manual_widget))
         }
     }
 
@@ -400,51 +434,64 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun options(anchor: View) {
-        if (pendingStart || signing || popup != null) return
-        val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
-        val session = SkydiveForeground.active
-        if (session != null) {
-            val current = session.muted ?: return
-            options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
-                session.setMicrophoneMuted(!current)
-                true
+    // Android lets only the user choose the assistant. Every phone maker puts the key's own setting elsewhere.
+    private fun explainAssistKey() = tell(R.string.assist_key, getString(R.string.assist_key_help, getString(R.string.app_name)), R.string.assist_key_open) {
+        listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS, Settings.ACTION_SETTINGS)
+            .any { runCatching { startActivity(Intent(it)) }.isSuccess }
+    }
+
+    private fun tell(title: Int, body: String, action: Int? = null, act: () -> Unit = {}) {
+        dialog?.dismiss()
+        dialog = sheet(getString(title), body, action?.let(::getString), act).also { it.show() }
+    }
+
+    private fun version() = getString(R.string.version, packageManager.getPackageInfo(packageName, 0).versionName)
+
+    private fun settings() = listOf(
+        R.string.settings_start to listOf(
+            Setting(R.string.assist_key, R.string.assist_key_note, ::explainAssistKey),
+            Setting(R.string.add_widget, R.string.add_widget_note, ::addWidget),
+            Setting(R.string.add_tile, R.string.add_tile_note, ::addTile),
+            Setting(R.string.notice, R.string.notice_note) {
+                if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) noticeSettings()
+                else askNotice.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }),
+        R.string.settings_look to listOf(Setting(R.string.cursor_change, R.string.cursor_change_note) { show(Page.CURSOR) }),
+        R.string.settings_account to listOf(
+            Setting(R.string.switch_account, R.string.switch_account_note) { show(Page.HOME); signIn() },
+            Setting(R.string.sign_out, tap = ::signOut)),
+        R.string.settings_more to listOfNotNull(
+            Setting(R.string.replay_setup) { unwrapped = false; show(Page.WELCOME) }
+                .takeIf { applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 },
+            Setting(R.string.join_discord) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }))
+
+    private fun noticeSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }
+    }
+
+    private fun signOut() {
+        accessDenied = false
+        awaitingLogin = false
+        login.signOut()
+        setup.edit().remove("finished").apply()
+        message = ""
+        show(Page.SIGN_IN)
+    }
+
+    private fun adopt(picture: Uri) {
+        val app = applicationContext
+        val turn = ++picked
+        reading++
+        loginScope.launch {
+            // A photo in the cloud can take long. One chosen later wins.
+            val failure = runCatching { CursorStyle.adopt(app, picture) { turn == picked } }.exceptionOrNull()
+            withContext(Dispatchers.Main) {
+                reading--
+                if (failure != null && turn == picked) Toast.makeText(app, R.string.picture_failed, Toast.LENGTH_LONG).show()
+                update()
+                StartWidget.refresh(app)
             }
-            options.setOnDismissListener { popup = null }
-            popup = options
-            return options.show()
         }
-        options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
-            addWidget()
-            true
-        }
-        options.menu.add(R.string.add_tile).setOnMenuItemClickListener {
-            addTile()
-            true
-        }
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
-                unwrapped = false
-                show(Page.WELCOME)
-                true
-            }
-        }
-        if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
-            signIn()
-            true
-        }
-        options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
-            accessDenied = false
-            awaitingLogin = false
-            login.signOut()
-            setup.edit().remove("finished").apply()
-            message = ""
-            show(Page.SIGN_IN)
-            true
-        }
-        options.setOnDismissListener { popup = null }
-        popup = options
-        options.show()
     }
 
     private fun startVoice() {
@@ -479,8 +526,13 @@ class MainActivity : ComponentActivity() {
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
             pendingStart = false
-            message = "Allow microphone access to start a voice session."
+            message = getString(R.string.need_microphone)
             refresh()
+            // Android no longer asks after two refusals. The app's own page still can.
+            if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
+                tell(R.string.microphone_blocked, getString(R.string.microphone_blocked_note), R.string.open_app_info) {
+                    runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
+                }
         }
     }
 
@@ -496,12 +548,20 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
-    // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
-    private fun isWidgetStart(source: Intent) = source.component?.className == "$packageName.WidgetStart" &&
+    // Only the widget and the assistant key may request Start. Recents and ordinary launches just open the UI.
+    private fun isWidgetStart(source: Intent) = source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
+        (source.component?.className == "$packageName.WidgetStart" || isAssist(source))
+    private fun isAssist(source: Intent) = source.component?.className == "$packageName.AssistStart" &&
         source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // The same key that starts a session ends it, from any app.
+        if (isAssist(intent) && live) {
+            SkydiveForeground.active?.end()
+            moveTaskToBack(true)
+            return
+        }
         widgetStart = isWidgetStart(intent)
     }
 
@@ -511,6 +571,7 @@ class MainActivity : ComponentActivity() {
         refresh()
         if (widgetStart) {
             widgetStart = false
+            if (page == Page.SETTINGS || page == Page.CURSOR) show(Page.HOME)
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
                 startVoice()
@@ -520,7 +581,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         main.removeCallbacks(reconnectTimeout)
-        popup?.dismiss()
         offerWidget = false
         visible.compareAndSet(this, null)
         super.onPause()
@@ -544,6 +604,8 @@ class MainActivity : ComponentActivity() {
         private const val RETURN_TIMEOUT_MS = 180_000L
         private suspend fun awaitActivity() = withTimeout(RETURN_TIMEOUT_MS) { visible.filterNotNull().first() }
 
+        @Volatile private var picked = 0
+        private var reading = 0
         private var finishingLogin = false
         private var signing = false
         private var browserUrl: Uri? = null
@@ -556,6 +618,11 @@ class MainActivity : ComponentActivity() {
             denialPending = true
             update("")
         }
+
+        private var shown: java.lang.ref.WeakReference<MainActivity>? = null
+
+        /** Uncover whatever the user had open before Joyride. */
+        internal fun leave() { shown?.get()?.moveTaskToBack(true) }
 
         fun update(text: String? = null) {
             if (text != null) message = text

@@ -49,10 +49,12 @@ function serviceError(event, beforeCreation) {
   if (beforeCreation && categories.includes('platform')) error.code = 'SKYDIVE_PLATFORM';
   else if (beforeCreation && /\b(entitlement|forbidden|not entitled|access denied|permission denied|no access|not have access|(?:don|doesn) t have access|skydive access required|skydive (is )?not enabled)\b/.test(terms.join(' ')))
     error.code = 'SKYDIVE_ACCESS';
+  // The offer itself was turned down. A plainer one may still be welcome.
+  else if (beforeCreation) error.code = 'SKYDIVE_OFFER';
   return error;
 }
 
-export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel}) {
+export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel, clock}) {
   if (!voice) validate(instruction);
   else if (instruction !== undefined) throw Error('Voice requires an empty initial instruction');
   let id, receipt, active = false, ended = false, disconnected = false;
@@ -69,7 +71,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
   function deadline(reason = 'Skydive input handshake timed out') {
     const timer = setTimeout(() => {
       stop();
-      close(Error(reason));
+      close(Object.assign(Error(reason), {code:disconnected ? 'SKYDIVE_LINK' : 'SKYDIVE_TIMEOUT'}));
     }, timing.transport.skydiveHandshakeMs);
     timer.unref();
     return timer;
@@ -94,7 +96,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       linkChanged(false);
     } else if (['failed','disconnected','closed'].includes(state)) {
       stop();
-      close(Error('Skydive peer ' + state));
+      close(Object.assign(Error('Skydive peer ' + state), {code:'SKYDIVE_LINK'}));
     }
   }
 
@@ -152,7 +154,15 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       if (typeof data !== 'string' || Buffer.byteLength(data) > 65536) throw Error('Invalid Skydive event');
       let event;
       try { event = JSON.parse(data); } catch { throw Error('Invalid Skydive JSON'); }
-      if (event?.type === 'error') throw serviceError(event, !active && !receipt);
+      if (event?.type === 'error') {
+        // Receipts carry this phone's clock because the offer promises one. If
+        // the service will not take it, go on without rather than hang up.
+        if (active && clock && (event.error ?? event).code === 'invalid_event') {
+          clock = undefined;
+          return;
+        }
+        throw serviceError(event, !active && !receipt);
+      }
       if (event?.type === 'closed') {
         if (!active || event.reason !== 'server_closed') throw Error('Unexpected Skydive closure');
         stop();
@@ -216,7 +226,8 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       await commands(event, (result, terminal) => {
         if (ended) return;
         if (result.status === 'skipped') onStage?.('skipped');
-        sendResult({type:'computer.command.results', results:[result], held_modifiers:[]});
+        sendResult({type:'computer.command.results', held_modifiers:[],
+          results:[clock ? {...result, timestamp:clock() / 1000} : result]});
         if (terminal) {
           disconnect();
           close();

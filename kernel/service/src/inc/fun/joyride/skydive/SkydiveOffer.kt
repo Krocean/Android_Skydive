@@ -1,0 +1,61 @@
+package inc.`fun`.joyride.skydive
+
+import android.content.Context
+import android.content.pm.PackageManager
+import inc.`fun`.joyride.R
+import java.util.Locale
+
+/** What the phone tells the model before it starts: how hard to think, and what this "desktop" really is.
+ * The desktop app sends the same two things. A service that refuses them gets the plain offer instead. */
+internal class SkydiveOffer(val effort: String, val context: String?) {
+    enum class Depth(val key: String, val effort: String, val label: Int, val detail: Int) {
+        QUICK("quick", "low", R.string.depth_quick, R.string.depth_quick_detail),
+        EVEN("even", "medium", R.string.depth_even, R.string.depth_even_detail),
+        DEEP("deep", "xhigh", R.string.depth_deep, R.string.depth_deep_detail)
+    }
+
+    companion object {
+        private const val RETRY_MS = 24 * 3_600_000L
+        private fun store(context: Context) = context.getSharedPreferences("offer", Context.MODE_PRIVATE)
+        private fun version(context: Context) =
+            try { context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode }
+            catch (_: PackageManager.NameNotFoundException) { 0 }
+
+        fun depth(context: Context) = store(context).getString("depth", null)
+            .let { key -> Depth.entries.firstOrNull { it.key == key } ?: Depth.DEEP }
+        fun choose(context: Context, depth: Depth) =
+            store(context).edit().putString("depth", depth.key).remove("refused").apply()
+
+        /** Skip a doomed first try for a day, or until the app or the choice changes. */
+        fun refused(context: Context) = store(context).edit()
+            .putString("refused", version(context).toString() + ":" + System.currentTimeMillis()).apply()
+        private fun refusedLately(context: Context): Boolean {
+            val (version, at) = store(context).getString("refused", null)?.split(':') ?: return false
+            return version == version(context).toString() && System.currentTimeMillis() - at.toLong() in 0..RETRY_MS
+        }
+
+        fun wanted(context: Context): SkydiveOffer? {
+            if (refusedLately(context)) return null
+            return SkydiveOffer(depth(context).effort, "")
+        }
+
+        fun guidance(width: Int, height: Int, language: Locale = Locale.getDefault()) = """
+            Screen: ${width}x$height. Coordinates are pixels in the image.
+            This screen is an Android phone, operated by touch. Your desktop commands are translated:
+            - click taps. A right click is a long press: use it for context menus and to select text. double_click taps twice.
+            - scroll moves the content under the pointer by that many pixels, with no momentum. Move the pointer onto the list or page first.
+            - drag, move, release is one finger held down. Use it for sliders and to move things.
+            - hotkey spotlight opens an app finder with a text field. Type an app name in ${language.getDisplayLanguage(Locale.ENGLISH)} or English and press Return. This works from any screen and is the fastest way to open an app.
+            - Escape or cmd+[ is Back. show_desktop is the home screen. mission_control or cmd+tab shows recent apps. cmd+l focuses a browser's address field.
+            - With no text field focused, space, page_up, page_down, home, end and the arrow keys scroll the page.
+            - text types into the focused field. If none is focused, click one first, in the same batch. Return submits or adds a line, as the field decides. shift+Return always adds a line. cmd+a then text replaces what a field holds.
+            There is no menu bar, no window to resize, no hover and no middle click.
+            You may send a whole sequence in one batch, such as click a field, text, Return. Each step waits for the screen to settle. Before each click the phone compares that spot with the image you used. If it looks different, the click is not made and you get stale_context: look at the new image and continue from there. invalid_command means this screen cannot do it: try another way.
+            A step that opens a new screen should end the batch, because you have not seen what comes next.
+            Toggles, tabs and list rows are larger than their text. Aim at the middle of the row or icon. If the on-screen keyboard hides what you need, press Escape once.
+            Password fields, permission prompts, the lock screen and Joyride's own screen are not shown to you and cannot be operated. Ask the user to do those.
+            Check the result in the image before you say that something is done. Before you send a message, buy, delete or post, make sure the user asked for exactly that.
+            Write every label to the user in ${language.getDisplayLanguage(Locale.ENGLISH)}, short and plain.
+        """.trimIndent()
+    }
+}

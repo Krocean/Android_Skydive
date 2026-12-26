@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 class OverlayTest {
+    companion object { @JvmStatic @get:org.junit.ClassRule val english = inc.`fun`.joyride.English() }
+
     @Test fun connectionBubblePrecedesTheFirstTargetAndChangesInPlace() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val shown = CountDownLatch(1)
@@ -355,7 +357,8 @@ class OverlayTest {
                 val words = banner.getChildAt(1) as TextView
                 assertTrue(banner.isShown)
                 assertTrue(banner.width in 1..activity.window.decorView.width)
-                assertTrue(words.lineCount in 2..5)
+                // An answer may take nine lines now. Five cut off longer ones.
+                assertTrue(words.lineCount in 2..9)
                 assertTrue(words.text.startsWith("Tap Start"))
                 assertTrue((banner.background as SkydiveBubble).cornerRadius < banner.height / 2f)
                 assertFalse(banner.isFocusable)

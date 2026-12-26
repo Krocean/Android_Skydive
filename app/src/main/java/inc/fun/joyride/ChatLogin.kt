@@ -130,6 +130,8 @@ class ChatLogin(context: Context) {
 
     class Denied : Exception()
     class ExchangeFailed(val status: Int) : Exception()
+    /** The saved sign-in cannot be used any more. Only signing in again helps. */
+    class Lost : Exception()
 
     private fun readSession(): JSONObject {
         val data = Base64.decode(store.getString("session", ""), Base64.NO_WRAP)
@@ -139,11 +141,15 @@ class ChatLogin(context: Context) {
     }
 
     internal fun access(refresh: Boolean): ChatCredentials {
-        val auth = readSession()
+        val auth = runCatching(::readSession).getOrElse { throw Lost() }
         val credentials = ChatCredentials.stored(auth)
         if (!refresh && auth.getLong("expires") > System.currentTimeMillis() + 60_000)
             return credentials
-        return exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to auth.getString("refresh_token")), credentials)
+        return try {
+            exchange(mapOf("grant_type" to "refresh_token", "refresh_token" to auth.getString("refresh_token")), credentials)
+        } catch (e: ExchangeFailed) {
+            throw if (e.status in setOf(400, 401, 403)) Lost() else e
+        }
     }
 
     private fun exchange(fields: Map<String, String>, refreshing: ChatCredentials? = null): ChatCredentials {

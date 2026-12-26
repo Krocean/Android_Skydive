@@ -27,13 +27,13 @@ const timers = {setTimeout(ms, _, {signal}) {
 const Buffer = {byteLength: utf8Size};
 const console = {error() {}};
 function finish(error) {
-  endCall(Boolean(error), error?.code === 'SKYDIVE_ACCESS', error?.code === 'SKYDIVE_LIMIT');
+  endCall(Boolean(error), error?.code === 'SKYDIVE_ACCESS', error?.code === 'SKYDIVE_LIMIT', error?.code ?? '');
 }
 function call(_, {method, params}) {
   if (method === 'skydive_frame') return Promise.resolve(picture);
   if (method === 'skydive_key_frame' || method === 'skydive_stop') return Promise.resolve(true);
   if (method === 'skydive_open') return Promise.resolve({
-    app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, live_voice:voice, ink,
+    app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, live_voice:voice, ink, checks:true,
   });
   const id = ++serial;
   return new Promise(resolve => {
@@ -50,7 +50,7 @@ async function start(config) {
     voice, instruction:voice ? undefined : config.task,
     send:event => sendMessage(JSON.stringify(event)), ready:activate, close:finish,
     redirect:stream.redirect, linkChanged:() => stream.redirect({forgetPictures:true}),
-    commands:stream.receive, onLabel:stream.announce,
+    commands:stream.receive, onLabel:stream.announce, clock:config.clock === true ? phoneClock : undefined,
   });
   session.answer({session:{id:config.id},transport:{type:'webrtc',sdp:'native'}});
 }
@@ -69,6 +69,7 @@ async function receiveNative({type, value, id}) {
     await stream.next({video:true});
   } else if (type === 'event') {
     await session.receive(value);
-  } else if (type === 'interrupt') stream?.redirect({forgetPictures:true});
+  } else if (type === 'connection') session?.connection(value);
+  else if (type === 'interrupt') stream?.redirect({forgetPictures:true});
 }
 globalThis.pump = () => { receiveNative(JSON.parse(takeMessage())).catch(finish); };

@@ -1,5 +1,6 @@
 package inc.`fun`.joyride.skydive
 
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
@@ -29,12 +30,13 @@ class LoopbackTest {
     @Test fun startupErrorsCrossTheEmbeddedBridge(): Unit = runBlocking {
         checkStartupError("access_denied", SkydiveCalls.Outcome.ACCESS_DENIED)
         checkStartupError("rate_limit_exceeded", SkydiveCalls.Outcome.LIMITED)
-        checkStartupError("input_size_limit_exceeded", SkydiveCalls.Outcome.FAILED)
+        // The app then starts over with the plain offer. See SkydiveForeground.plainer.
+        checkStartupError("input_size_limit_exceeded", SkydiveCalls.Outcome.OFFER_REFUSED)
     }
 
     private suspend fun checkStartupError(code: String, expected: SkydiveCalls.Outcome) {
         val outcome = CompletableDeferred<SkydiveCalls.Outcome>()
-        val calls = SkydiveCalls(context, {}, { fail("Unexpected session") },
+        val calls = SkydiveCalls(context, PictureClock(), {}, { fail("Unexpected session") },
             { outcome.complete(it) }) { _, _, _ -> fail("Unexpected input") }
         try {
             calls.post("start", JSONObject().put("id", "test").put("task", ""))
@@ -58,7 +60,8 @@ class LoopbackTest {
         val probe = if (rates.isNotEmpty()) MotionProbe() else null
         val ready = CompletableDeferred<Unit>()
         val sent = Channel<String>(8)
-        val calls = SkydiveCalls(context, { sent.trySend(it) }, { ready.complete(Unit) },
+        val clock = PictureClock()
+        val calls = SkydiveCalls(context, clock, { sent.trySend(it) }, { ready.complete(Unit) },
             { ready.completeExceptionally(IllegalStateException("Protocol closed")) }) { method, p, ack ->
             when (method) {
                 "type_text", "skydive_label" -> received.trySend(p.getString("text"))
@@ -66,13 +69,24 @@ class LoopbackTest {
             }
             ack(true)
         }
-        val encoder = SkydiveVideo(egl.eglBaseContext, epoch::get, { window, time, w, h ->
+        // An emulator has no hardware encoder. The debug build brings a software one for it.
+        if (Build.HARDWARE == "ranchu") SkydiveVideo.encoders = BenchEncoders::create
+        val encoder = SkydiveVideo(egl.eglBaseContext, Shots(), { shot, time, w, h ->
+            val window = shot.scene
             calls.post("frame", JSONObject().put("frame_id", time).put("input_video_capture_ntp_ms", time)
                 .put("width", w).put("height", h).put("input_window", window))
             pictures.trySend(window to time)
             stamp.complete(time)
-        }, { stamp.completeExceptionally(IllegalStateException("Encoder failed")) })
+        }, {}, { stamp.completeExceptionally(IllegalStateException("Encoder failed")) }, clock)
         assertTrue("No hardware encoder", encoder.supportedCodecs.isNotEmpty())
+        // What the capture does for every picture: note the window that was in front at its time.
+        fun show(source: VideoSource, w: Int, h: Int) {
+            val now = System.nanoTime()
+            encoder.captured(now / 1_000_000, Shot(SystemClock.uptimeMillis(), epoch.get(), null))
+            val frame = VideoFrame(JavaI420Buffer.allocate(w, h), 0, now)
+            source.capturerObserver.onFrameCaptured(frame)
+            frame.release()
+        }
         val factory = PeerConnectionFactory.builder().setVideoEncoderFactory(encoder)
             .setVideoDecoderFactory(HardwareVideoDecoderFactory(egl.eglBaseContext)).createPeerConnectionFactory()
         val observer = PeerEvents()
@@ -91,7 +105,7 @@ class LoopbackTest {
         val a = factory.createPeerConnection(config, observer)!!
         val b = factory.createPeerConnection(config, receiver)!!
         listOf(a,b).forEach { it.setAudioPlayout(false); it.setAudioRecording(false) }
-        val source = factory.createVideoSource(true)
+        val source = factory.createVideoSource(true, false)
         val track = factory.createVideoTrack("screen", source)
         a.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY))
@@ -128,9 +142,7 @@ class LoopbackTest {
                 source.capturerObserver.onCapturerStarted(true)
                 val frames = launch {
                     while (isActive && !decoded.isCompleted) {
-                        val frame = VideoFrame(JavaI420Buffer.allocate(540,1212),0,System.nanoTime())
-                        source.capturerObserver.onFrameCaptured(frame)
-                        frame.release()
+                        show(source, 540, 1212)
                         delay(67)
                     }
                 }
@@ -157,16 +169,17 @@ class LoopbackTest {
                 Log.i("Joyride", "Test first decode ${first-started} ms, command round trip ${SystemClock.elapsedRealtime()-first} ms")
                 server.text(command.replace("\"1\"","\"2\"").replace("seq\":1", "seq\":2"))
                 client.text(sent.receive())
-                assertEquals("skipped", JSONObject(messages.receive()).getJSONArray("results").getJSONObject(0).getString("status"))
+                // A second command from the same picture reaches the phone, which compares the display
+                // with that picture before it acts. This stand-in for the phone accepts everything.
+                assertEquals("Café 🚀\nhello", received.receive())
+                assertEquals("succeeded", JSONObject(messages.receive()).getJSONArray("results").getJSONObject(0).getString("status"))
                 if (probe == null) for ((w,h) in listOf(1212 to 540, 540 to 1212)) {
                     calls.post("interrupt")
                     val window = epoch.incrementAndGet()
                     source.adaptOutputFormat(w, h, SkydiveVideo.MAX_FPS)
                     val feed = launch {
                         while (isActive) {
-                            val frame = VideoFrame(JavaI420Buffer.allocate(w,h), 0, System.nanoTime())
-                            source.capturerObserver.onFrameCaptured(frame)
-                            frame.release()
+                            show(source, w, h)
                             delay(67)
                         }
                     }

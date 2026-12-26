@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import inc.`fun`.joyride.skydive.CursorStyle
 import inc.`fun`.joyride.skydive.SkydiveForeground
 
 class StartWidget : AppWidgetProvider() {
@@ -59,6 +60,7 @@ class StartWidget : AppWidgetProvider() {
         internal fun views(context: Context, live: Boolean = SkydiveForeground.active != null): RemoteViews {
             val tap = if (live) null else startIntent(context)
             return RemoteViews(context.packageName, R.layout.start_widget).apply {
+                setImageViewBitmap(android.R.id.background, CursorStyle.of(context).picture(context, (64 * context.resources.displayMetrics.density).toInt()))
                 // The launcher can reuse the same view. Hide the whole button and clear its action.
                 setViewVisibility(R.id.widget_start, if (live) View.INVISIBLE else View.VISIBLE)
                 setContentDescription(R.id.widget_start, if (live) null else context.getString(R.string.widget_name))

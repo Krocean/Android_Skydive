@@ -139,7 +139,7 @@ export function desktopCommand(command, cursor, frame) {
   throw new InvalidCommand('Unsupported or invalid desktop command');
 }
 
-export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding) {
+export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false) {
   let lastBatch, serial = 0, busy = false, check, revision = 0;
   let tail, waiting = 0;
   const deferredReports = [];
@@ -164,6 +164,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
   // A cancelled or skipped transition must not turn a drag into a stationary
   // long press, or leave Command down for an unrelated letter.
   function breaksSequence(type) {
+    // In order, an earlier command has already run or is still ahead of this one.
+    if (inOrder) return Boolean(holding());
     if (!type || ['computer.move','computer.drag','computer.release'].includes(type)) return true;
     if (!['computer.hold','computer.press','computer.hotkey','computer.sleep'].includes(type)) return false;
     return holding() === 'editing' || tail?.kind === 'editing' || queuedHolds.size > 0;
@@ -238,8 +240,10 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
   // the next batch too. Stop and hangup always go straight to deliver.
   function continuation(ready) {
     const types = ready.filter(e => e.command).map(e => e.command.type);
-    if (!types.length || (busy && !tail)) return;
+    if (!types.length || (busy && !tail && !inOrder)) return;
     if (ready.some(entry => entry.terminal)) return;
+    // The phone checks every command against the screen, so batches can simply take turns.
+    if (inOrder) return 'turn';
     // Serialize a relative pause with input behind it, including batches
     // that contain no gesture (Back, text, etc.). Dispatch still checks
     // the revision and observation after the wait.
@@ -359,7 +363,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
         if (!Number.isSafeInteger(stamp)) throw Error('Invalid command update');
         // A burst of wheel deltas can refer to the same picture. Never
         // act twice on a spent observation.
-        if (occupied || (command.type === 'computer.scroll' && wheel.has(stamp))) {
+        if (occupied || (!inOrder && command.type === 'computer.scroll' && wheel.has(stamp))) {
           if (breaksSequence(command.type)) interrupt();
           acknowledge(id, 'skipped');
           continue;

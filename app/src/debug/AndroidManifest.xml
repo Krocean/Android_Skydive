@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name=".skydive.BenchStart" android:exported="true" android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <provider android:name=".skydive.Bench" android:authorities="${applicationId}.bench" android:exported="true"
+            android:readPermission="android.permission.DUMP" android:writePermission="android.permission.DUMP"/>
+    </application>
+</manifest>
