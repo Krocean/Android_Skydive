@@ -531,7 +531,6 @@ class SkydiveForeground : android.app.Service() {
         when (method) {
             "skydive_look" -> { peer?.refresh(); return }
             "skydive_restyle" -> return done(if (controls?.restyle(p.optString("text")) == true) true else Reply.FAILED.wire)
-            "skydive_blocked" -> { controls?.announce(getString(R.string.step_blocked), null, null); return }
             "skydive_confirm" -> {
                 if (p.optBoolean("cancel")) { controls?.withdraw(); return }
                 val asked = controls?.ask(p.optString("text").ifBlank { getString(R.string.ask_unnamed) }) { yes ->
@@ -674,21 +673,24 @@ class SkydiveForeground : android.app.Service() {
                 val reply = input(at, side = side) {
                     // The keyboard is there for the other half, and goes with the focus.
                     val crosses = split != null && (scene?.target ?: front).let { it.keyboard != null && it.id != split.id }
-                    val asked = item?.takeIf { lands() }?.let { ask(it, at, long) }
+                    // Asking Android takes a while. The look at the picture takes next to none and comes last.
+                    suspend fun fits() = lands() &&
+                        (again || peer?.caughtUp() != false) && seen.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) &&
+                        (again || like(shot, at).let { if (split == null) it != Spot.CHANGED || it == looked else it == Spot.SAME || it == looked })
+                    // A list may have moved on since it was asked what lies here.
+                    val there = item == null || withContext(hands) { item.refresh() && Rect().also(item::getBoundsInScreen).contains(at.x.toInt(), at.y.toInt()) } && fits()
+                    val asked = if (item != null && there) ask(item, at, long) else null
                     late = asked == false
                     // The other half may have had the finger in the meantime.
                     asked ?: hand.tap(at.x, at.y, long, p.optBoolean("twice"), after = { hushing?.join(); if ((field || crosses) && !ax.quiet) keys(field, crosses, began) }) {
-                        // Asking Android takes a while. The look at the picture takes next to none and comes last.
-                        lands() &&
-                            (again || peer?.caughtUp() != false) && seen.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) && (again || like(shot, at).let { if (split == null) it != Spot.CHANGED || it == looked else it == Spot.SAME || it == looked }) &&
-                            true.also {
-                                began = now()
-                                // Not while the app is busy with the press. Another one may be there by then.
-                                if (app != null) scope.launch {
-                                    delay(LEARN_MS)
-                                    if (owner(scene?.target?.pane(at.x, at.y)) == app) withContext(hands) { ax.learn(app, at.x.toInt(), at.y.toInt()) }
-                                }
+                        there && fits() && true.also {
+                            began = now()
+                            // Not while the app is busy with the press. Another one may be there by then.
+                            if (app != null) scope.launch {
+                                delay(LEARN_MS)
+                                if (owner(scene?.target?.pane(at.x, at.y)) == app) withContext(hands) { ax.learn(app, at.x.toInt(), at.y.toInt()) }
                             }
+                        }
                     }
                 }
                 return if (late) Reply.FAILED else reply

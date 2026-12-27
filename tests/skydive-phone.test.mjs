@@ -87,14 +87,21 @@ test('a withdrawn question is a no, and does not wait behind itself', async () =
   }
 });
 
-test('a refused safety check drops the plan and keeps the call', async () => {
-  const {stream, send, calls, failures} = await phone();
+test('a refused safety check ends the call', async () => {
+  const {stream, send, calls} = await phone();
   await stream.receive({type:'computer.safety.started', check_id:'check'});
   assert.deepEqual(await send(33, move(5, 5), click), Array(2).fill('skipped:stale_context'));
-  await stream.receive({type:'computer.safety.finished', check_id:'check', outcome:'blocked'});
-  assert.deepEqual(calls.map(c => c.method), ['skydive_blocked']);
+  await assert.rejects(stream.receive({type:'computer.safety.finished', check_id:'check', outcome:'blocked'}), {code:'SKYDIVE_BLOCKED'});
+  // The model may not try again on its own.
+  await assert.rejects(send(33, move(5, 5), click));
+  assert.deepEqual(calls.map(c => c.method).filter(method => method !== 'skydive_stop'), []);
+});
+
+test('a safety check that passes lets the next plan go on', async () => {
+  const {stream, send} = await phone();
+  await stream.receive({type:'computer.safety.started', check_id:'check'});
+  await stream.receive({type:'computer.safety.finished', check_id:'check', outcome:'allowed'});
   assert.deepEqual(await send(33, move(5, 5), click), Array(2).fill('succeeded'));
-  assert.equal(failures.length, 0);
 });
 
 test('a command sent twice is done once and answered twice', async () => {

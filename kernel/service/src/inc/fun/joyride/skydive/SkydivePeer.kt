@@ -94,6 +94,7 @@ internal class SkydivePeer(context: Context, private val task: String, val shots
             SkydiveCalls.Outcome.LINK_LOST -> finish(R.string.end_link)
             SkydiveCalls.Outcome.TIMED_OUT -> finish(R.string.end_slow)
             SkydiveCalls.Outcome.CLOSED -> finish(R.string.end_closed)
+            SkydiveCalls.Outcome.BLOCKED -> finish(R.string.end_blocked)
         }
     }, { method, params, reply -> owner?.dispatch(method, params, reply) })
     // The projection grant is still unused before the session exists, so the plain offer can take it over.

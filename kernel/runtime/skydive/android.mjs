@@ -667,7 +667,6 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
     note,
     plan,
-    blocked:() => { void rpc('skydive_blocked', {stream_id}).catch(() => {}); },
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
     mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),

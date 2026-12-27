@@ -140,7 +140,7 @@ export function desktopCommand(command, cursor, frame) {
 }
 
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
-// note(what) for the log, blocked() after a refused safety check, withdraw() for an open question
+// note(what) for the log, withdraw() for an open question
 // to the user, mayHangUp(), and plan(ready, fresh) for the halves of a split screen: which steps can go on beside others.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = false, revision = 0;
@@ -374,14 +374,10 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     }
     if (event.type === 'computer.safety.finished') {
       const known = checks.delete(event.check_id);
-      if (inOrder) {
-        // The service refused a step, not the call. What it had planned went when the check began.
-        if (known && event.outcome !== 'allowed') { interrupt(); manners.blocked?.(); }
-        return;
-      }
-      if (!known || event.outcome !== 'allowed') {
+      // What the service does not allow ends the call, as on a desktop. Only the user begins another one.
+      if (event.outcome !== 'allowed' || !known && !inOrder) {
         await stop();
-        throw Error('Safety check did not allow execution');
+        throw Object.assign(Error('Safety check did not allow execution'), {code:'SKYDIVE_BLOCKED'});
       }
       return;
     }

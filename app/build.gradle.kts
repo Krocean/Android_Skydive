@@ -11,8 +11,8 @@ android {
         applicationId = "inc.fun.joyride"
         minSdk = 33
         targetSdk = 37
-        versionCode = 30
-        versionName = "0.2.1"
+        versionCode = 31
+        versionName = "0.2.2"
         // The phone this is for runs 64-bit code only.
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

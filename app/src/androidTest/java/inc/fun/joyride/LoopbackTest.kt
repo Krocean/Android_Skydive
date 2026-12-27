@@ -47,6 +47,22 @@ class LoopbackTest {
         }
     }
 
+    @Test fun aRefusedSafetyCheckEndsTheSession(): Unit = runBlocking {
+        val outcome = CompletableDeferred<SkydiveCalls.Outcome>()
+        val ready = CompletableDeferred<Unit>()
+        val calls = SkydiveCalls(context, PictureClock(), {}, { ready.complete(Unit) }, { outcome.complete(it) }) { _, _, done -> done(true) }
+        try {
+            calls.post("start", JSONObject().put("id", "test").put("task", ""))
+            calls.post("event", """{"type":"session.created","session":{"id":"test"}}""")
+            withTimeout(5000) { ready.await() }
+            calls.post("event", """{"type":"computer.safety.started","check_id":"c"}""")
+            calls.post("event", """{"type":"computer.safety.finished","check_id":"c","outcome":"blocked"}""")
+            assertEquals(SkydiveCalls.Outcome.BLOCKED, withTimeout(5000) { outcome.await() })
+        } finally {
+            calls.close()
+        }
+    }
+
     @Test fun webRtcAndCommands(): Unit = runBlocking {
         val started = SystemClock.elapsedRealtime()
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions())

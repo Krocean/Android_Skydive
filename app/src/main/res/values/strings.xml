@@ -51,7 +51,7 @@
     <string name="signing_in">Signing in to ChatGPT…</string>
     <string name="return_to_finish">Return to Autofriend to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Autofriend to try again.</string>
-    <string name="pill_timeout">30 minutes are up. Start again to go on.</string>
+    <string name="pill_timeout">10 minutes are up. Start again to go on.</string>
     <string name="session_note">Touch the screen to stop what it is doing. Speak and it goes on.</string>
     <string name="state_connecting">Connecting</string>
     <string name="state_listening">Listening</string>
@@ -79,7 +79,7 @@
     <string name="end_closed">ChatGPT closed the connection. Start again to go on.</string>
     <string name="end_idle">Nothing happened for 3 minutes, so Autofriend turned the microphone and screen sharing off.</string>
     <string name="state_asking">Needs your OK</string>
-    <string name="step_blocked">OpenAI’s safety check stopped this step. You can ask for something else.</string>
+    <string name="end_blocked">OpenAI’s safety check stopped this step, so the session ended. Start again to do something else.</string>
     <string name="ask_title">Autofriend asks before it goes on</string>
     <string name="ask_unnamed">Take the next step on this screen?</string>
     <string name="ask_yes">Allow</string>
