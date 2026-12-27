@@ -224,15 +224,17 @@ internal class Shots(private val limit: Int = 300) {
         val then = shot.grid ?: return Spot.UNKNOWN
         val now = latest?.grid ?: return Spot.UNKNOWN
         fun differs(a: Grid, b: Grid): Boolean? {
+            // A scroll bar at the edge comes and goes by itself.
+            val left = (part.left * a.width).toInt() + EDGE; val right = (part.right * a.width).toInt() - EDGE
             val spread = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
-            val near = a.changed(b, column - radius, row - radius, column + radius + 1, row + radius + 1, spread) ?: return null
+            val near = a.changed(b, maxOf(left, column - radius), row - radius, minOf(right, column + radius + 1), row + radius + 1, spread) ?: return null
             // One digit of a label is only a few cells. A thin upright line is the blinking text cursor.
             val caret = spread[2] - spread[0] < 2 && spread[3] - spread[1] > 2
             if (spread[4] >= FEW && !caret) return true
             // A row can scroll under an empty part of itself. Its label shows further along the line. A name of
             // two or three letters is some twenty cells, and one digit of a clock less than ten.
             val along = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
-            a.changed(b, (part.left * a.width).toInt(), row - radius, (part.right * a.width).toInt(), row + radius + 1, along)
+            a.changed(b, left, row - radius, right, row + radius + 1, along)
             return near > NEAR || along[4] > LINE || b.slid(a, part.box(b), column, row, radius)
         }
         val changed = differs(then, now)
@@ -268,6 +270,7 @@ internal class Shots(private val limit: Int = 300) {
     private companion object {
         const val NEAR = .08f
         const val LINE = 18
+        const val EDGE = 2
         const val FEW = 4
         const val FLASH_MS = 300L
         const val FAINT = 80

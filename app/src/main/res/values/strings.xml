@@ -66,6 +66,8 @@
     <string name="state_offline">Reconnecting</string>
     <string name="finder_hint">App name</string>
     <string name="finder_open">Open %1$s</string>
+    <string name="finder_cursor">Change the cursor</string>
+    <string name="finder_pair">Side by side: %1$s</string>
     <string name="finder_web">Search the web for %1$s</string>
     <string name="end_slow">Connecting took too long. Check your internet and start again.</string>
     <string name="end_link">The connection was lost. Check your internet and start again.</string>

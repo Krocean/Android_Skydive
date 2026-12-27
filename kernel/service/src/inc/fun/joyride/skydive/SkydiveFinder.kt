@@ -264,9 +264,16 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
             minHeight = dp(36)
             setPadding(dp(8), 0, dp(8), 0)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        found.forEachIndexed { i, app -> view.addView(row(app.label, app.component?.let {
+        // What Return would do, in the order it looks for it.
+        val style = CursorWords.wish(query)?.let { CursorWords.read(it, CursorStyle.of(context), CursorStyle.hasOwn(context)) }
+        val pair = if (style == null) AppNames.pair(apps, query) else null
+        if (style != null) view.addView(row(context.getString(R.string.finder_cursor),
+            android.graphics.drawable.BitmapDrawable(context.resources, style.picture(context, dp(24))), true) { scope?.launch { enter() } })
+        else if (pair != null) view.addView(row(context.getString(R.string.finder_pair,
+            listOfNotNull(pair.first?.label, pair.second.label).joinToString(" + ")), null, true) { scope?.launch { enter() } })
+        else found.forEachIndexed { i, app -> view.addView(row(app.label, app.component?.let {
             runCatching { context.packageManager.getActivityIcon(it) }.getOrNull() }, i == 0) { scope?.launch { launch(app) } }) }
-        if (found.isEmpty() && query.isNotBlank()) {
+        if (style == null && pair == null && found.isEmpty() && query.isNotBlank()) {
             val address = AppNames.address(query)
             view.addView(row(if (address != null) context.getString(R.string.finder_open, query.trim())
                 else context.getString(R.string.finder_web, query.trim()), null, true) { elsewhere() })

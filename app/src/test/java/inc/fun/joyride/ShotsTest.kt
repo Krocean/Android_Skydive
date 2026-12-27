@@ -167,6 +167,15 @@ class ShotsTest {
         assertEquals(Spot.CHANGED, look(people(0), people(0, down = 60), 60, gap))
     }
 
+    @Test fun aScrollBarComesAndGoes() {
+        val bar = people(0, over = { x, y -> if (x >= 118 && y in 60..160) 120 else null })
+        for (column in listOf(20, 60, 104, 114)) {
+            assertEquals("gone, at $column", Spot.SAME, look(bar, people(0), column, button))
+            assertEquals("there, at $column", Spot.SAME, look(people(0), bar, column, button))
+            assertEquals("the list moved with it, at $column", Spot.CHANGED, look(bar, people(1), column, button))
+        }
+    }
+
     @Test fun whatChangesAroundAPlaceMayStayThere() {
         val row = 20 + 4 * 22
         fun with(over: (Int, Int) -> Int?) = look(people(0), people(0, over = over), 104, button)

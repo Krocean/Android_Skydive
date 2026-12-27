@@ -35,6 +35,11 @@ class Meter(Phone):
         state = self.look(); got = self.script(steps, stamp=state["stamp"], expect=expect, linger=linger)
         self.after = self.call("state")["frames"] + 2; return got
 
+    def page(self, *name):
+        super().page(*name)
+        # 다시 열기 전에 찍힌 화면으로는 아무것도 시키지 않는다.
+        self.after = self.call("state")["frames"] + 2
+
     def k(self): return self.call("state")["width"] / 1080
 
     # I6 표적

@@ -65,6 +65,8 @@
     <string name="state_offline">다시 잇는 중</string>
     <string name="finder_hint">앱 이름</string>
     <string name="finder_open">열기: %1$s</string>
+    <string name="finder_cursor">커서 바꾸기</string>
+    <string name="finder_pair">나란히 열기: %1$s</string>
     <string name="finder_web">웹에서 찾기: %1$s</string>
 
     <string name="end_slow">연결이 늦어져 멈췄습니다. 인터넷을 확인하고 다시 시작해 주세요.</string>

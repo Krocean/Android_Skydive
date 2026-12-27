@@ -53,6 +53,8 @@ class SkydiveForeground : android.app.Service() {
         private val SYSTEM = setOf("spotlight", "launcher", "recents", "notifications", "quick_settings")
         private const val SEEN_MS = 150L
         private const val PAUSED_MS = 2_500L
+        private const val REST_MS = 1_500L
+        private const val CALM_MS = 600L
     }
     private val main = Handler(Looper.getMainLooper())
     private val scope = MainScope()
@@ -385,6 +387,7 @@ class SkydiveForeground : android.app.Service() {
             scene = null
             generation = -1
             if (halves.isEmpty() || ax.barred) controls?.targetChanged(false)
+            if (ax.barred) ax.unhush() // A password is for the user to type.
             // Android announces a dark screen only after it has faded out.
             if (!sight.awake) return end(getString(R.string.end_locked))
             // The event that ends this can come before the new window has a tree. Do not wait for another.
@@ -450,6 +453,13 @@ class SkydiveForeground : android.app.Service() {
         actions.forEach { it.cancel() }
     }
 
+    private var fingerAt = 0L
+    /** The keyboard stays away only while the model works. */
+    private val rest = object : Runnable {
+        override fun run() { if (actions.any { it.isActive }) main.postDelayed(this, REST_MS) else ax.unhush() }
+    }
+    private val calm = Runnable { ax.unhush(again = true) }
+
     /** A real finger is on the screen. Everything the model was doing ends here. */
     fun interruptInput(search: Boolean = false) {
         if (active !== this) return
@@ -458,6 +468,9 @@ class SkydiveForeground : android.app.Service() {
         controls?.hush()
         copied = false
         usedAt = now()
+        fingerAt = usedAt
+        // It may be on its way to a field, which asks for the keyboard as the finger goes up. A very short tap can be too early.
+        if (ax.quiet) { ax.unhush(); main.postDelayed(calm, CALM_MS) }
         renew(touched = true)
         if (peer?.connected == true) show(SkydiveOverlays.State.PAUSED, PAUSED_MS)
     }
@@ -555,6 +568,11 @@ class SkydiveForeground : android.app.Service() {
             !(method == "drag" && p.optString("phase") != "down")) { if (method == "type_text" || method == "press_key") look() else check() }
         val seen = scenes[p.optLong("input_window", -1)] ?: return Reply.STALE
         if (w == 0) return Reply.STALE
+        if (method != "skydive_label" && method != "skydive_cursor" && method != "skydive_ink") {
+            if (!ax.quiet && now() - fingerAt > PAUSED_MS) withContext(hands) { ax.hush() }
+            main.removeCallbacks(rest)
+            main.postDelayed(rest, REST_MS)
+        }
         if (method == "skydive_label") {
             val words = p.getString("text")
             if (controls == null || words.isBlank()) return Reply.STALE
@@ -613,7 +631,7 @@ class SkydiveForeground : android.app.Service() {
                     val asked = item?.let { ask(it, at!!, long) }
                     late = asked == false
                     // The other half may have had the finger in the meantime.
-                    asked ?: hand.tap(at!!.x, at.y, long, p.optBoolean("twice"), after = { if (field || crosses) keys(field, crosses) }) {
+                    asked ?: hand.tap(at!!.x, at.y, long, p.optBoolean("twice"), after = { if ((field || crosses) && !ax.quiet) keys(field, crosses) }) {
                         // Asking Android takes a while. The look at the picture takes none and comes last.
                         (split == null || withContext(hands) { ax.reaches(split.box, at.x.toInt(), at.y.toInt(), seen.target.keyboard != null) }) &&
                             seen.chain == chain && (again || like(shot, at).let { if (split == null) it != Spot.CHANGED || it == looked else it == Spot.SAME || it == looked })
@@ -692,6 +710,7 @@ class SkydiveForeground : android.app.Service() {
             else -> Reply.FAILED
         }
         if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) })
+        if (text != null && ax.quiet && target.editor != null) heard()
         val reply = withContext(eyes) { SkydiveEditor.apply(ax, target, p, text, keyboard) }
         if (key != null && key.substringAfterLast('+') in setOf("tab", "enter")) { mayMoveFocus = true; leaving = target.editor; whole.tapped = null }
         if (reply == Reply.DONE) {
@@ -699,6 +718,13 @@ class SkydiveForeground : android.app.Service() {
             if (key == "ctrl+c" || key == "ctrl+x") copied = SkydiveEditor.copied
         }
         return reply
+    }
+
+    /** Some apps open their line to the keyboard only when it comes up. */
+    private suspend fun heard() {
+        repeat(10) { if (ax.listening) return; delay(30) }
+        withContext(hands) { ax.unhush() }
+        repeat(20) { if (ax.listening) return; delay(30) }
     }
 
     private fun noted(focus: Boolean) {
@@ -986,6 +1012,7 @@ class SkydiveForeground : android.app.Service() {
         current.value = null
         val last = scene?.target
         ax.clearBinding()
+        ax.unhush()
         generation = -1
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()

@@ -22,6 +22,7 @@ class SkydiveWindows : AccessibilityService() {
         private const val LEAVING_MS = 1_000L
         private const val TYPING_MS = 250L
         private const val TORN_MS = 3_000L
+        private const val TURN_MS = 16L
     }
     override fun onServiceConnected() {
         instance = this
@@ -217,6 +218,38 @@ class SkydiveWindows : AccessibilityService() {
     /** Where the keyboard begins, if it is up. A scroll that starts on it types or does nothing. */
     fun keyboardTop() = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
         android.graphics.Region().also(it::getRegionInScreen).bounds.takeIf { box -> box.height() > 80 * resources.displayMetrics.density }?.top
+    }
+
+    /** Whether a field takes words from a keyboard now, shown or not. */
+    val listening get() = inputMethod?.currentInputStarted == true
+
+    /** Whether the keyboard stays away. Words go straight into their field. The keyboard would cover half the screen,
+     * take its time to come and go, and push the halves of a split screen about. */
+    @Volatile var quiet = false
+        private set
+    /** Keep the keyboard away while the model works. One that is up stays until it goes: nothing on the screen may move
+     * between a picture and the touch it led to. */
+    @Synchronized fun hush() {
+        if (!quiet && SkydiveForeground.active != null && keyboardTop() == null)
+            quiet = softKeyboardController.setShowMode(SHOW_MODE_HIDDEN)
+    }
+    /** The keyboard comes again when a field next asks for it. An app that has asked in vain still believes that it has
+     * the keyboard, and would not ask. It learns the truth when the keyboard is sent away, so that happens once more.
+     * @param again even if it may come already, as long as it has not */
+    @Synchronized fun unhush(again: Boolean = false) {
+        if (!quiet && !(again && keyboardTop() == null)) return
+        quiet = false
+        turn = 0
+        louder.run()
+    }
+    private var turn = 0
+    private val louder = object : Runnable {
+        override fun run(): Unit = synchronized(this@SkydiveWindows) {
+            main.removeCallbacks(this)
+            if (quiet) return
+            softKeyboardController.setShowMode(if (turn == 1) SHOW_MODE_HIDDEN else SHOW_MODE_AUTO)
+            if (++turn < 3) main.postDelayed(this, TURN_MS)
+        }
     }
 
     /** An item of a list that sorts its touches by what made them, and throws away those of a service.
