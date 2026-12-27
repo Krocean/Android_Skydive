@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
-import android.util.Log
 import kotlinx.coroutines.delay
 
 /** Gives one app the whole screen, or two a half each, and waits until Android has done so. What it finds
@@ -17,6 +16,8 @@ internal class SplitScreen(private val context: Context, private val eyes: Eyes)
         suspend fun app(): String?
         /** Move the bar so that the half with this app gets the screen. [turn] counts the tries, and the later ones may be cruder. */
         suspend fun widen(app: String, turn: Int): Boolean
+        /** Where the windows are, for the record. */
+        suspend fun layout(): String
     }
     /** Android keeps apps together that shared the screen. Opening one of them later brings back a split screen.
      * These may do so, the last two first. Empty once one app has had the whole screen. */
@@ -70,10 +71,11 @@ internal class SplitScreen(private val context: Context, private val eyes: Eyes)
     private suspend fun keep(name: String, apps: List<String>): Boolean {
         val app = if (name in apps) name else apps.firstOrNull { it.isNotEmpty() } ?: return false
         repeat(4) { turn ->
-            // While the bar moves, it offers nothing.
-            if (eyes.widen(app, turn)) { if (until(MOVE_MS) { it.size == 1 }) { pair = emptyList(); return true } } else delay(REST_MS)
+            // While the bar moves, it offers nothing. Nor does a screen that is whole already, only that the app was slow to say so.
+            val whole = if (eyes.widen(app, turn)) until(MOVE_MS) { it.size == 1 } else until(REST_MS, SHORT_MS) { it.size == 1 }
+            if (whole) { pair = emptyList(); return true }
         }
-        Log.i("Joyride", "The screen stays split")
+        CallRecord.add("The screen stays split. ${eyes.layout()}")
         return false
     }
 
@@ -84,7 +86,7 @@ internal class SplitScreen(private val context: Context, private val eyes: Eyes)
         deadline = since + ALL_MS
         val way = StringBuilder()
         return share(first, second) { way.append(", ").append(now() - since).append(' ').append(it) }
-            .also { Log.i("Joyride", "Side by side: $it in ${now() - since} ms$way") }
+            .also { CallRecord.add("Side by side: $it in ${now() - since} ms$way. ${eyes.layout()}") }
     }
 
     private suspend fun share(first: ComponentName?, second: ComponentName, way: (String) -> Unit): Boolean {
@@ -102,9 +104,10 @@ internal class SplitScreen(private val context: Context, private val eyes: Eyes)
         repeat(2) { turn ->
             // Begin with one app on the whole screen. What is left of an earlier split screen gets in the way.
             if (before.size == 2) { way("apart"); keep(one, before) }
-            else if (two in pair) { way("$two apart"); bring(second) }
-            if (eyes.app() != one) { way("$one first"); if (!bring(home ?: return false)) return false }
+            else if (two in pair) { way("second apart"); bring(second) }
+            if (eyes.app() != one) { way("first alone"); if (!bring(home ?: return false)) return false }
             way(if (turn == 0) "beside" else "in front")
+            val was = eyes.apps().toSet()
             if (turn == 0) {
                 if (SplitStart.here == null && !start(SplitStart.of(context))) return false
                 val end = now() + OPEN_MS
@@ -114,11 +117,14 @@ internal class SplitScreen(private val context: Context, private val eyes: Eyes)
                 if (SplitStart.here?.beside(second) != true) return false
             } else if (!start(SplitStart.of(context, home ?: return false, second))) return false
             // The one that was there has a half, and whatever the second app shows first has the other.
-            val right = { apps: List<String> -> apps.size == 2 && "" !in apps && (two in apps || one in apps) && context.packageName !in apps }
+            // Two that were there before are not what was asked for.
+            val right = { apps: List<String> -> apps.size == 2 && "" !in apps && context.packageName !in apps && (two in apps || one in apps && apps.toSet() != was) }
             if (until(SPLIT_MS, SHORT_MS, right)) return true
             before = eyes.apps()
             if (right(before)) return true
-            way("$before")
+            way("${before.size} there")
+            // A busy phone is still at it. To begin again would break up what is about to come.
+            if ((before.isEmpty() || "" in before) && until(SPLIT_MS, SHORT_MS, right)) return true
         }
         return false
     }

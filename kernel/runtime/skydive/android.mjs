@@ -5,6 +5,15 @@ import {harmless, phoneCursor, phoneKey, phonePause, phoneQuestion, phoneScroll,
 import timers from 'node:timers/promises';
 import timing from './timing.json' with {type:'json'};
 
+// A split screen that has been gone for this long is a new one when it comes back.
+const WHOLE_MS = 5000;
+// The model is at work when it has sent something this lately.
+const WORKING_MS = 20_000;
+// It cannot look at a new picture and answer any faster.
+const LOOK_MS = 500;
+// So many changes from one half to the other, with nothing sent for both, are a habit.
+const TURNS = 2;
+
 function point(x, y, frame) {
   if (![x,y].every(Number.isFinite) || x < 0 || y < 0 || x >= frame.width || y >= frame.height)
     throw new InvalidCommand('Point outside picture');
@@ -67,7 +76,26 @@ export async function observeWindow(observe, signal) {
   }
 }
 
-export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note) {
+/** What the model is told when the screen has split. @param halves in pixels of its picture: left, top, right, bottom. */
+export function halvesNote([one, two]) {
+  const stacked = one[3] <= two[1];
+  const [first, second] = stacked ? ['upper', 'lower'] : ['left', 'right'];
+  const span = ([l, t, r, b]) => stacked ? `y ${t} to ${b}` : `x ${l} to ${r}`;
+  const middle = ([l, t, r, b]) => `(${Math.round((l + r) / 2)}, ${Math.round((t + b) / 2)})`;
+  return `[phone] The screen is split now. The ${first} half is ${span(one)}, the ${second} half is ${span(two)}. ` +
+    'You have two pointers, one in each half, and they work at the same time. ' +
+    'As long as both halves have something left to do, every batch holds the next steps for both, ' +
+    `for example: move to ${middle(one)}, click, move to ${middle(two)}, click. ` +
+    'This is no request and answers no question. Say nothing about it. ' +
+    'If you are in the middle of a task, go on with it. If you are waiting for the user, keep waiting.';
+}
+export const turnsNote = '[phone] You are working in one half after the other. Both pointers can work at the same time: ' +
+  'put the next steps for both halves into the same batch. This answers no question. Say nothing about it.';
+
+/** Steps that do something to an app. */
+const ACTS = new Set(['computer.click', 'computer.double_click', 'computer.scroll', 'computer.drag', 'computer.text', 'computer.press', 'computer.hotkey']);
+
+export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note, remark) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
@@ -79,6 +107,38 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   // batch can go on after its own input, and the phone refuses what no longer fits.
   let checks = false;
   let questionAt = -Infinity, confirming = false;
+  // A model that sees one picture tends to go through the halves of a split screen in turn, and then the second pointer
+  // is of no use. The phone says so when the screen has split, and once more if the model goes on that way. It speaks
+  // when no step is under way, so that nothing can be called off for it.
+  // [burst]: the halves with steps in what the model has sent without looking at the screen in between.
+  const pair = {told:false, warned:false, due:false, wholeAt:0, heardAt:-Infinity, open:0, sentAt:-Infinity, asked:false, going:false, burst:new Set(), last:undefined, turns:0};
+  function brief() {
+    const now = Date.now();
+    if (!frame?.panes) { pair.wholeAt ||= now; return; }
+    // Something may lie over both halves for a moment.
+    if (pair.wholeAt && now - pair.wholeAt > WHOLE_MS) Object.assign(pair, {told:false, warned:false, due:false, last:undefined, turns:0});
+    pair.wholeAt = 0;
+    // Not while the user has the phone, and not before the model has done something after its last words to the user:
+    // it could be taken for the answer.
+    if (pair.open || pair.asked || now - pair.heardAt > WORKING_MS || events.paused || events.writing || confirming) return;
+    if (!pair.told) pair.told = remark?.(halvesNote(frame.panes)) === true;
+    else if (pair.due && !pair.warned) pair.warned = remark?.(turnsNote) === true;
+  }
+  /** @param used how many steps there are for each half */
+  function worked(used) {
+    const now = Date.now(), {burst} = pair;
+    if (now - pair.sentAt > LOOK_MS) burst.clear();
+    pair.sentAt = now;
+    if (used.some(Boolean)) note?.('halves ' + used.join('|'));
+    const before = burst.size;
+    used.forEach((n, i) => { if (n) burst.add(i); });
+    if (burst.size === 2) { pair.turns = 0; pair.last = undefined; pair.due = false; }
+    else if (burst.size === 1 && !before) {
+      const [side] = burst;
+      if (pair.last === 1 - side && ++pair.turns >= TURNS) pair.due = true;
+      pair.last = side;
+    }
+  }
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
   const pictures = new Map();
   function endDrag() {
@@ -161,6 +221,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const id = video ? frame_id : Math.max(frame_id, (frame?.frame_id ?? -1) + 1);
       if (!Number.isSafeInteger(id)) throw Error('Frame sequence exhausted');
       frame = {frame_id:id, deviceFrame:frame_id, width, height, input_window:image.input_window, panes:image.panes};
+      brief();
       // Advance the device reader even across a lost link, without making
       // an unsent picture addressable by a command.
       if (publish && !publish()) return {unchanged:true};
@@ -291,6 +352,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const touch = ready.findLastIndex((entry, n) => n < i && ['computer.click','computer.double_click'].includes(entry.command?.type));
       if (touch >= 0) steps[touch].half = undefined;
     });
+    if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
     const mine = ahead = {at, key, held}, {revision} = events;
     return steps.some(step => step.half !== undefined) ? {steps, arrive:() => { if (revision === events.revision && !drag && mine.at) { cursor = mine.at; pressed = mine.key; } }} : undefined;
   }
@@ -298,6 +360,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   function say(raw) {
     const {text, question} = phoneWords(raw);
     questionAt = question ? Date.now() : -Infinity;
+    // A model that says something and works on is not waiting for an answer.
+    if (question || !pair.going) pair.asked = true;
+    if (question) pair.going = false;
     return text.trim() ? text : raw;
   }
   async function pause(ms) {
@@ -317,7 +382,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       confirming = true;
       const allowed = await rpc('skydive_confirm', {stream_id, text:phoneQuestion(body)})
         .finally(() => { confirming = false; }) === true;
-      if (!allowed) events.interrupt();
+      if (!allowed) { pair.asked = true; pair.going = false; events.interrupt(); }
       return allowed ? {} : {invalid:true, code:'execution_failed'};
     }
     const look = ['computer.label', 'computer.ink'].includes(type) && phoneCursor(body.text);
@@ -440,7 +505,11 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         return {interrupted:true};
       return execute({...decoded, ...source}, undefined, undefined, tap.picture);
     }
-    if (checks) return phone(body, source);
+    if (checks) {
+      const result = await phone(body, source);
+      if (ACTS.has(body.type) && !result.interrupted && !result.invalid && !result.noop) { pair.going ||= pair.asked; pair.asked = false; }
+      return result;
+    }
     // Dependent editing steps may share one observation, even across
     // batches. Never reuse it for a different gesture or a second insertion.
     const keyboard = drag ? undefined : editorKey(body, modifiers);
@@ -605,12 +674,20 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   });
   async function receive(event, report, skip = false) {
     active();
+    const steps = event?.type === 'computer.commands';
+    if (steps) {
+      // What was on its way when the user touched the phone does not count.
+      if (Array.isArray(event.updates) && event.updates.some(update => pictures.has(update?.input_video_capture_ntp_ms))) pair.heardAt = Date.now();
+      pair.open++;
+    }
     try { return await events.receive(event, report, skip); }
     catch (error) { return fail(error); }
+    finally { if (steps) { pair.open--; brief(); } }
   }
   function redirect({forgetPictures = false} = {}) {
     active();
-    if (forgetPictures) pictures.clear();
+    pair.going = false;
+    if (forgetPictures) { pictures.clear(); pair.heardAt = -Infinity; }
     events.interrupt();
     // The user moved something, or the picture has a new shape. The old place means nothing now.
     if (forgetPictures && checks) cursor = pressed = undefined;

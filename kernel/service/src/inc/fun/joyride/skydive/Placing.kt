@@ -23,6 +23,20 @@ internal object Placing {
         }.first
     }
 
+    /** Where a pointer waits: near the place it was at, but not on it, and where there is nothing to read.
+     * @param from the last place it pointed at. Null when it has not been anywhere yet.
+     * @return null when it has no room there. */
+    fun rest(side: Int, area: InkMarks.Box, from: Pair<Float, Float>?, avoid: List<InkMarks.Box>, busy: (InkMarks.Box) -> Float): InkMarks.Box? {
+        if (area.right - area.left < side || area.bottom - area.top < side) return null
+        fun steps(first: Int, last: Int) = (first..last step maxOf(1, side / 2)) + last
+        val (x, y) = from ?: ((area.left + area.right) / 2f to (area.top + area.bottom) / 2f)
+        val far = hypot((area.right - area.left).toFloat(), (area.bottom - area.top).toFloat())
+        val own = from?.let { InkMarks.Box((x - side / 2).toInt(), (y - side / 2).toInt(), (x + side / 2).toInt(), (y + side / 2).toInt()) }
+        val off = avoid + listOfNotNull(own)
+        return steps(area.top, area.bottom - side).flatMap { top -> steps(area.left, area.right - side).map { left -> InkMarks.Box(left, top, left + side, top + side) } }
+            .minBy { at -> hypot((at.left + at.right) / 2 - x, (at.top + at.bottom) / 2 - y) / far + 3f * sqrt(busy(at)) + 4f * off.count { it.intersects(at) } }
+    }
+
     private fun around(width: Int, height: Int, area: InkMarks.Box, about: Pair<Float, Float>?, cursor: InkMarks.Box?, gap: Int):
         List<Pair<InkMarks.Box, Float>> {
         val right = maxOf(area.left, area.right - width)

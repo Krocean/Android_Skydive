@@ -30,7 +30,7 @@ private class Sprite(private val name: String, private val order: Int) {
     fun draw(side: Int, face: Any, paint: (Canvas) -> Unit) {
         if (face == this.face && surface != null) return
         if (side != this.side) close()
-        val surface = surface ?: SurfaceControl.Builder().setName(name).setBufferSize(side, side).setFormat(PixelFormat.TRANSLUCENT)
+        val surface = surface ?: SurfaceControl.Builder().setName(name).setBufferSize(side, side).setFormat(PixelFormat.RGBA_8888)
             .setHidden(true).build().let { control = it; this.side = side; Surface(it).also { made -> surface = made } }
         val canvas = surface.lockCanvas(null)
         canvas.drawColor(0, PorterDuff.Mode.CLEAR)
@@ -105,6 +105,25 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private val side get() = (style.size * d).toInt()
     private val tipX get() = style.tip.x * side
     private val tipY get() = style.tip.y * side
+
+    /** Where it goes when there is nothing to do. Without a place it leaves the screen. On a split screen both pointers
+     * have one, so that the user and the model always see that there are two. */
+    var waits: ((SkydivePointer) -> PointF?)? = null
+    /** It points at nothing now. */
+    var waiting = false
+        private set
+    /** How often it had to make way since it last pointed at something. */
+    var shifts = 0
+    /** What it made way for. It stays away until the press, and does not wait there again. */
+    var clear: PointF? = null
+        private set
+    private var aside = false
+    /** The last place it went to. */
+    val aim get() = destination
+    /** The place to go to for the picture to fill a box. */
+    fun within(box: InkMarks.Box) = PointF(box.left + tipX, box.top + tipY)
+    /** How much room it takes. */
+    val room get() = side + (5 * d).toInt()
 
     /** Where the tip is now. */
     val tip = PointF()
@@ -268,7 +287,24 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         idle.reset()
     }
 
+    private fun leave() {
+        val place = waits?.invoke(this)
+        if (place == null || !available || width == 0) return vanish()
+        val new = !seen
+        waiting = true
+        move(place.x, place.y, false, WALK_MS)
+        if (new) pop()
+    }
+
+    /** Catches the eye for a moment. */
+    private fun pop() {
+        dent.set(.4f, .4f)
+        spring.start(PRESS_MS)
+        go()
+    }
+
     private fun vanish() {
+        waiting = false
         trip.stop()
         spring.stop()
         seen = false
@@ -285,7 +321,8 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private fun showIfReady() {
         if ((!available && !connecting) || width == 0 || height == 0) return
         // Show connection status before Home is ready without enabling input.
-        if (!seen && !second) {
+        if (!seen && waits != null) { if (!aside) leave() }
+        else if (!seen && !second) {
             val last = destination
             // Park Joy just left of center, with the eyes one-third down the screen.
             move(last?.x ?: (width * .38f - side / 2f + tipX), last?.y ?: (height / 3f - EYES * side + tipY), false, 0)
@@ -298,7 +335,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
 
     // The pointer steps aside once nothing has happened for a while, so the model can read under it.
     // At once: every step of a fade is one more picture to send, and holds up a touch that comes just then.
-    private val rest = Runnable { if (!connecting) vanish() }
+    private val rest = Runnable { aside = false; if (!connecting) leave() }
     private fun stepAside() {
         removeCallbacks(rest)
         postDelayed(rest, REST_MS)
@@ -309,17 +346,23 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         if (!available || width == 0) return
         restyle(look())
         val at = destination
-        if (at == null) { if (!second) showIfReady() } else point(at.x, at.y)
-        dent.set(.4f, .4f)
-        spring.start(PRESS_MS)
-        go()
+        if (at == null) { if (!second) showIfReady() } else if (!waiting) point(at.x, at.y)
+        pop()
     }
 
-    /** It would lie on words. The next move brings it back. */
+    /** It would lie on words. It goes to where it waits, or away until the next move. */
     fun hide() {
         removeCallbacks(rest)
-        destination?.let { tip.set(it); start.set(it) }
+        destination?.let { if (waits == null) { tip.set(it); start.set(it) } }
+        leave()
+    }
+
+    /** Something under it is about to be pressed. It comes back with the press, or a little later. */
+    fun yield(at: PointF) {
+        clear = at
+        aside = true
         vanish()
+        stepAside()
     }
 
     /** The space the cursor takes, or will once it has arrived. Null while it is hidden. */
@@ -349,6 +392,10 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
         if (!available) return
         stepAside()
+        waiting = false
+        aside = false
+        clear = null
+        shifts = 0
         if (destination != null) seen = true
         move(x, y, press, travelMs)
     }
@@ -357,6 +404,8 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     fun trace(x: Float, y: Float) {
         if (!available || width == 0) return
         stepAside()
+        waiting = false
+        shifts = 0
         trip.stop()
         destination = PointF(x, y)
         face(PointF(x, y))
@@ -410,6 +459,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private companion object {
         const val PRESS_MS = 190L
         const val REST_MS = 1_600L
+        const val WALK_MS = 180L
         const val RING = 27f
         const val DOT = 13f
         const val EYES = 17f / 44f

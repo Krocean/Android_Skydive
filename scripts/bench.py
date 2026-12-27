@@ -51,11 +51,12 @@ class Bench:
                 f"settings put secure enabled_accessibility_services {service}; settings put secure accessibility_enabled 1")
 
     part = 0  # 가상 기기는 화면을 CPU로 압축한다. 2나 4면 가로세로를 그만큼 줄여 압축해, 압축기가 있는 폰에 가깝게 잰다.
+    hold = 0  # 그림마다 이만큼(ms) 붙든다. 화면이 바뀐 것을 앱이 한참 뒤에야 보는, 몹시 바쁜 폰 흉내다.
 
     def start(self, measure=False, wait=25, level="1f", kbps=0, most=0):
         self.allow()
         for _ in range(20):
-            if self.call("arm", {"measure": measure, "level": level, "kbps": kbps, "most": most, "part": self.part})["controls"]: break
+            if self.call("arm", {"measure": measure, "level": level, "kbps": kbps, "most": most, "part": self.part, "hold": self.hold})["controls"]: break
             time.sleep(0.5)
         else: raise RuntimeError("접근성 서비스가 붙지 않음")
         self.sh(f"am start -W -n {self.package}/inc.fun.joyride.skydive.BenchStart")

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {openSkydive} from '../kernel/runtime/skydive/android.mjs';
 
 // A phone with a split screen. Each call stays open until the test ends it.
-async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = () => false, answer = () => true} = {}) {
-  const calls = [], open = [];
+async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = () => false, answer = () => true, takes = true} = {}) {
+  const calls = [], open = [], told = [];
   let stamp = 0, batch = 0, serial = 0;
   const stream = await openSkydive('phone', async (_, {method, params}) => {
     if (method === 'skydive_open') return {app:'phone', stream_id:'s', foreground:true, cursor:true, live_voice:true, ink:true, checks:true};
@@ -13,14 +13,15 @@ async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = 
     calls.push({method, ...params});
     if (hold(method, params)) await new Promise(resolve => open.push({...params, end:resolve}));
     return answer(method, params);
-  }, undefined, {sessionId:'t'}, error => { throw error; });
+  }, undefined, {sessionId:'t'}, error => { throw error; }, false, undefined, undefined, text => { told.push(text); return takes; });
   const look = async () => { stamp += 33; await stream.next({video:true}); return stamp; };
   const results = [];
-  const send = (...commands) => stream.receive({type:'computer.commands', batch_seq:batch++, updates:commands.map(command =>
-    ({op:'ready', command_id:`c${++serial}`, input_video_capture_ntp_ms:stamp, command}))}, r => results.push(r.command_id + ' ' + r.status));
+  const at = (picture, ...commands) => stream.receive({type:'computer.commands', batch_seq:batch++, updates:commands.map(command =>
+    ({op:'ready', command_id:`c${++serial}`, input_video_capture_ntp_ms:picture, command}))}, r => results.push(r.command_id + ' ' + r.status));
+  const send = Object.assign((...commands) => at(stamp, ...commands), {at});
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
   await look();
-  return {stream, calls, open, results, look, send, settle, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y])};
+  return {stream, calls, open, results, look, send, settle, told, stamp:() => stamp, split:next => { panes = next; }, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y])};
 }
 const move = (x, y) => ({type:'computer.move', x:{absolute:x}, y:{absolute:y}});
 const nudge = (x, y) => ({type:'computer.move', x:{relative:x}, y:{relative:y}});
@@ -28,6 +29,7 @@ const click = {type:'computer.click', button:'left'};
 const text = value => ({type:'computer.text', text:value});
 const press = key => ({type:'computer.press', key});
 const above = 100, below = 1500;
+const both = [[0, 0, 960, 1030], [0, 1050, 960, 2080]];
 
 test('one half does not wait for the other', async () => {
   const {send, open, presses, results, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above});
@@ -166,4 +168,131 @@ test('a wish for another cursor is carried out and not shown', async () => {
   assert.ok(!calls.some(c => ['skydive_label', 'skydive_ink'].includes(c.method)));
   // An unknown wish does not stop the work.
   assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 failed', 'c4 succeeded', 'c5 succeeded']);
+});
+
+const upper = [move(10, above), click], lower = [move(20, below), click];
+const later = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('the model hears of its second pointer once, after the step that split the screen', async () => {
+  const {send, open, look, split, told, settle} = await phone({panes:null, hold:method => method === 'press_key'});
+  const done = send(press('Return'));
+  await settle();
+  split(both);
+  await look();
+  // The step is still under way. A word now could call it off.
+  assert.deepEqual(told, []);
+  open.shift().end();
+  await done;
+  assert.equal(told.length, 1);
+  assert.match(told[0], /^\[phone\] .*upper half is y 0 to 1030, the lower half is y 1050 to 2080.*move to \(480, 515\), click, move to \(480, 1565\), click/);
+  await look();
+  await send(...upper, ...lower);
+  // A dialog over both halves does not make them new.
+  split(null); await look(); split(both); await look();
+  await send(...lower);
+  assert.equal(told.length, 1);
+});
+
+test('a split screen that nobody works on is no news', async () => {
+  const {look, send, told} = await phone();
+  await look();
+  assert.deepEqual(told, []);
+  await send(...upper);
+  assert.equal(told.length, 1);
+});
+
+test('halves side by side are called left and right', async () => {
+  const {send, told} = await phone({panes:[[0, 0, 470, 2080], [490, 0, 960, 2080]]});
+  await send(...upper);
+  assert.match(told[0], /left half is x 0 to 470, the right half is x 490 to 960/);
+});
+
+test('a model that goes through the halves in turn hears so once', async () => {
+  const {send, told} = await phone();
+  for (const steps of [upper, lower]) { await send(...steps); await later(520); }
+  assert.equal(told.length, 1);
+  for (const steps of [upper, lower, upper]) { await send(...steps); await later(520); }
+  assert.equal(told.length, 2);
+  assert.match(told[1], /^\[phone\] .*one half after the other/);
+});
+
+test('steps for both halves that come one by one are no turns', async () => {
+  const {send, told} = await phone();
+  for (let i = 0; i < 4; i++) { await send(...upper); await send(...lower); await later(520); }
+  assert.equal(told.length, 1);
+});
+
+test('work in one half alone is no fault', async () => {
+  const {send, told} = await phone();
+  for (let i = 0; i < 4; i++) { await send(...upper); await later(520); }
+  assert.equal(told.length, 1);
+});
+
+test('a service that is not ready for a word gets it later', async () => {
+  const {send, told} = await phone({takes:false});
+  await send(...upper);
+  await send(...lower);
+  assert.equal(told.length, 2);
+});
+
+test('a word from the phone is not taken for the answer to a question', async () => {
+  const {send, look, split, told} = await phone({panes:null, answer:method => method !== 'skydive_confirm'});
+  const quiet = async (...steps) => { await send(...steps); await look(); assert.deepEqual(told, []); };
+  await quiet(...upper, {type:'computer.label', text:'Shall I send it?'});
+  split(both);
+  await look();
+  // Neither time, nor more words, nor a no from the user is a go-ahead.
+  await quiet({type:'computer.wait', duration_ms:5});
+  await quiet({type:'computer.label', text:'Take your time.'});
+  await quiet({type:'computer.confirm', text:'Pay 5 euros?'});
+  await send(...upper);
+  assert.equal(told.length, 1);
+  assert.match(told[0], /answers no question.*waiting for the user, keep waiting/);
+});
+
+test('the phone does not break in while the model writes a command', async () => {
+  const {stream, look, send, split, told} = await phone({panes:null});
+  await send(...upper);
+  split(both);
+  await stream.receive({type:'computer.commands', batch_seq:50, updates:[{op:'begin', command_id:'w', command_type:'computer.text'}]}, () => {});
+  await look();
+  assert.deepEqual(told, []);
+  await send(...upper);
+});
+
+test('nothing is said to the model when the user has taken the phone', async () => {
+  const {send, stream, look, split, told, stamp} = await phone({panes:null});
+  await send(...upper);
+  const before = stamp();
+  stream.redirect({forgetPictures:true});
+  split(both);
+  await look();
+  assert.deepEqual(told, []);
+  // This was on its way already.
+  await send.at(before, ...upper);
+  await look();
+  assert.deepEqual(told, []);
+  await send(...upper);
+  assert.equal(told.length, 1);
+});
+
+test('a word from the phone does not follow a no from the user', async () => {
+  const {send, look, split, told} = await phone({panes:null, answer:method => method !== 'skydive_confirm'});
+  await send(...upper, {type:'computer.confirm', text:'Pay 5 euros?'});
+  split(both);
+  await look();
+  assert.deepEqual(told, []);
+  await send(...upper);
+  assert.equal(told.length, 1);
+});
+
+test('a model that explains its steps still learns of its two halves', async () => {
+  const {send, look, split, told} = await phone({panes:null});
+  await send(...upper, {type:'computer.label', text:'Opening it.'});
+  split(both);
+  await look();
+  // It could be waiting for the user.
+  assert.deepEqual(told, []);
+  await send(...upper, {type:'computer.label', text:'Now the next one.'});
+  assert.equal(told.length, 1);
 });

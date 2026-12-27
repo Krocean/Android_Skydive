@@ -123,6 +123,9 @@ internal class SkydivePeer(context: Context, private val task: String, val shots
     /** Send the screen again, even if nothing on it moved. */
     fun refresh(ms: Long = 40) { pictures?.refresh(ms) }
 
+    /** Whether what is known of the screen is what it shows now. A busy phone can fall behind. */
+    suspend fun caughtUp() = pictures?.let { it.current || withTimeoutOrNull(1_500) { it.catchUp() } != null } != false
+
     fun interrupt() = calls.post("interrupt")
 
     fun setRecording(enabled: Boolean, applied: () -> Unit) {

@@ -17,7 +17,7 @@ internal class SkydiveCalls(
     private val dispatch: (String, JSONObject, (Any) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED, OFFER_REFUSED, LINK_LOST, TIMED_OUT, CLOSED }
-    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol") }.asCoroutineDispatcher()
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-protocol").apply { priority = Thread.MAX_PRIORITY } }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val main = Handler(Looper.getMainLooper())
     private val alarms = mutableMapOf<Long, Runnable>()
@@ -34,7 +34,7 @@ internal class SkydiveCalls(
                 engine.function("randomUUID") { UUID.randomUUID().toString() }
                 engine.function("takeMessage") { current }
                 // Names only. See plainName in session.mjs.
-                engine.function("noteEvent") { android.util.Log.i("Joyride", "Service: " + (it[0] as String).take(60)); Unit }
+                engine.function("noteEvent") { CallRecord.add("Service: " + (it[0] as String).take(60)); Unit }
                 engine.function("phoneClock") { clock.elapsedMs() }
                 engine.function("utf8Size") { (it[0] as String).toByteArray().size }
                 engine.function("activate") { if (!closed) main.post(activate); Unit }

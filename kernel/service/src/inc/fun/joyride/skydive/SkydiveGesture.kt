@@ -99,8 +99,9 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         return held == null && turn { stroke(StrokeDescription(line(from.x, from.y, to.x, to.y), 0, 1_500)) }
     }
 
-    /** Scroll the content by a distance, not by a flick. The finger stops before it lifts. */
-    suspend fun scroll(x: Float, y: Float, dx: Float, dy: Float, bounds: Rect?): Boolean {
+    /** Scroll the content by a distance, not by a flick. The finger stops before it lifts.
+     * @param fits asked before every stroke, when it is its turn: whether a finger there still lands where it should. */
+    suspend fun scroll(x: Float, y: Float, dx: Float, dy: Float, bounds: Rect?, fits: suspend (Float, Float) -> Boolean = { _, _ -> true }): Boolean {
         refused = false
         if (held != null) return no()
         // Stay out of the strips where Android opens its own panels or goes back.
@@ -113,11 +114,11 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val down = y.coerceIn(area.top, area.bottom)
         var sent = false
         for ((a, b) in WheelPath.strokes(y, dy, area.top, area.bottom, slop)) {
-            if (!swipe(across, a, across, b)) return false
+            if (!swipe(across, a, across, b, fits)) return false
             sent = true
         }
         for ((a, b) in WheelPath.strokes(x, dx, area.left, area.right, slop)) {
-            if (!swipe(a, down, b, down)) return false
+            if (!swipe(a, down, b, down, fits)) return false
             sent = true
         }
         return sent || no()
@@ -127,7 +128,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     /** Browsers draw ahead of a fast finger and throw what it lets go of. Covering the last few pixels
      * slowly leaves the content where the finger is. */
-    private suspend fun swipe(x: Float, y: Float, toX: Float, toY: Float): Boolean = turn {
+    private suspend fun swipe(x: Float, y: Float, toX: Float, toY: Float, fits: suspend (Float, Float) -> Boolean): Boolean = turn {
+        if (!fits(x, y)) { refused = false; return@turn false }
         val way = hypot(toX - x, toY - y)
         val near = 1 - minOf(EASE_PX, way / 2) / way
         val midX = x + (toX - x) * near
@@ -141,13 +143,13 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         } finally { open = false }
     }
 
-    /** Throw the content as far as it goes. */
-    suspend fun fling(down: Boolean, bounds: Rect?): Boolean {
+    /** Throw the content as far as it goes. @param fits as in [scroll] */
+    suspend fun fling(down: Boolean, bounds: Rect?, fits: suspend (Float, Float) -> Boolean = { _, _ -> true }): Boolean {
         refused = false
         val area = RectF(bounds ?: screen).apply { inset(0f, maxOf(48 * density, height() * .15f)) }
         val x = area.centerX()
-        return turn { if (down) stroke(StrokeDescription(line(x, area.bottom, x, area.top), 0, 70))
-            else stroke(StrokeDescription(line(x, area.top, x, area.bottom), 0, 70)) }
+        val (from, to) = if (down) area.bottom to area.top else area.top to area.bottom
+        return turn { if (fits(x, from)) stroke(StrokeDescription(line(x, from, x, to), 0, 70)) else { refused = false; false } }
     }
 
     suspend fun down(id: Long, x: Float, y: Float): Boolean {

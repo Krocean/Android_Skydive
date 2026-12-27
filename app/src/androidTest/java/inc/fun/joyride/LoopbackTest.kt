@@ -70,7 +70,7 @@ class LoopbackTest {
             ack(true)
         }
         // An emulator has no hardware encoder. The debug build brings a software one for it.
-        if (Build.HARDWARE == "ranchu") SkydiveVideo.encoders = BenchEncoders::create
+        if (Build.HARDWARE == "ranchu") SkydiveVideo.encoders = { BenchEncoders.create(it, 1, 0) }
         val encoder = SkydiveVideo(egl.eglBaseContext, Shots(), { shot, time, w, h ->
             val window = shot.scene
             calls.post("frame", JSONObject().put("frame_id", time).put("input_video_capture_ntp_ms", time)

@@ -8,12 +8,13 @@ public final class BenchEncoders {
     private BenchEncoders() {}
 
     /** @param part encode a copy of 1/part the width and height. A phone has hardware for this work. Here the
-     * processor does it, and everything else would have to wait: what is measured then is the encoder. */
-    public static VideoEncoderFactory create(EglBase.Context context, int part) {
+     * processor does it, and everything else would have to wait: what is measured then is the encoder.
+     * @param hold keep every picture this many ms, like a phone that is far too busy */
+    public static VideoEncoderFactory create(EglBase.Context context, int part, long hold) {
         VideoEncoderFactory whole = create(context);
-        if (part < 2) return whole;
+        if (part < 2 && hold == 0) return whole;
         return new VideoEncoderFactory() {
-            @Override public VideoEncoder createEncoder(VideoCodecInfo codec) { return new Small(whole.createEncoder(codec), part); }
+            @Override public VideoEncoder createEncoder(VideoCodecInfo codec) { return new Small(whole.createEncoder(codec), Math.max(part, 1), hold); }
             @Override public VideoCodecInfo[] getSupportedCodecs() { return whole.getSupportedCodecs(); }
         };
     }
@@ -21,8 +22,9 @@ public final class BenchEncoders {
     private static final class Small implements VideoEncoder {
         private final VideoEncoder inner;
         private final int part;
+        private final long hold;
         private int width, height;
-        Small(VideoEncoder inner, int part) { this.inner = inner; this.part = part; }
+        Small(VideoEncoder inner, int part, long hold) { this.inner = inner; this.part = part; this.hold = hold; }
         private int cut(int side) { return side / part / 2 * 2; }
 
         @Override public VideoCodecStatus initEncode(Settings all, Callback callback) {
@@ -38,6 +40,7 @@ public final class BenchEncoders {
                 });
         }
         @Override public VideoCodecStatus encode(VideoFrame frame, EncodeInfo info) {
+            if (hold > 0) android.os.SystemClock.sleep(hold);
             VideoFrame.Buffer from = frame.getBuffer();
             VideoFrame small = new VideoFrame(from.cropAndScale(0, 0, from.getWidth(), from.getHeight(), cut(width), cut(height)),
                 frame.getRotation(), frame.getTimestampNs());

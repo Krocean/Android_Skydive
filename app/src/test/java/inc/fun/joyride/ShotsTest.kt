@@ -215,4 +215,17 @@ class ShotsTest {
         assertTrue(s.answered(late))
         assertFalse(s.answered(early))
     }
+
+    @Test fun whatLiesAroundAWaitingPointerTellsAboutThePlaceUnderIt() {
+        // The pointer has waited over an empty stretch of a row since before the page opened.
+        val pointer = intArrayOf(28, 80, 38, 90)
+        fun on(then: Grid, now: Grid, halves: Boolean) = shots(0L to then, 1000L to now).run {
+            if (halves) split(listOf(floatArrayOf(0f, 0f, 1f, .5f), floatArrayOf(0f, .5f, 1f, 1f)))
+            compare(this[0]!!, 32, 85, 4, part = if (halves) this.halves[1] else whole)
+        }
+        assertEquals(Spot.SAME, on(grid(list(0), pointer), grid(list(0)), true))
+        assertEquals(Spot.UNKNOWN, on(grid(list(0), pointer), grid(list(0)), false))
+        val other = picture { x, y -> if ((x + y) % 3 == 0) 20 else 200 }
+        assertEquals(Spot.CHANGED, on(grid(list(0), pointer), grid(other), true))
+    }
 }

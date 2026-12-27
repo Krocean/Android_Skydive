@@ -527,5 +527,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       }
     }
   }
-  return {receive, interrupt, lapse, get paused() { return checks.size > 0; }, get revision() { return revision; }};
+  return {receive, interrupt, lapse, get paused() { return checks.size > 0; },
+    /** The model has begun a command and not finished it. */
+    get writing() { return [...pending.values()].some(Boolean); }, get revision() { return revision; }};
 }

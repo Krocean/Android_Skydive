@@ -47,7 +47,7 @@ let voice, ink;
 async function start(config) {
   ink = config.ink === true;
   voice = config.task === '';
-  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish, false, undefined, noteEvent);
+  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish, false, undefined, noteEvent, text => session?.remark(text));
   session = typedSession({
     voice, instruction:voice ? undefined : config.task,
     send:event => sendMessage(JSON.stringify(event)), ready:activate, close:finish,

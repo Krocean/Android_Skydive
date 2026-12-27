@@ -97,3 +97,39 @@ test('a service that minds the time gets results without it', async t => {
   await receive(batch);
   assert.deepEqual(sent.map(m => 'timestamp' in m.results[0]), [true, false]);
 });
+
+test('a word from the phone drops nothing, and a service that does not want it gets no more', async () => {
+  const {client, receive, sent, calls, notes} = await call();
+  await receive(batch);
+  // It keeps the same distance as everything else, and comes after what is known already.
+  assert.equal(client.remark('[phone] one'), false);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(client.remark('[phone] one'), true);
+  assert.deepEqual(sent.map(event => event.type), ['computer.command.results', 'input.text.append']);
+  assert.equal(sent[1].text, '[phone] one');
+  assert.equal(sent[1].source, 'typed');
+  await receive({type:'input.accepted', delivery:'inference_transport', client_event_id:sent[1].event_id, submission_id:sent[1].submission_id});
+  assert.deepEqual(calls, []);
+  assert.equal(client.remark('[phone] two'), false);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(client.remark('[phone] two'), true);
+  await receive({type:'error', error:{code:'invalid_event', message:'not now'}});
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notes, ['error invalid_event', 'remark refused']);
+  assert.equal(client.remark('[phone] three'), false);
+  // The clock in the results was not what the service minded.
+  await receive(batch);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.ok(sent.at(-1).results[0].timestamp > 0);
+  // Whatever is wrong now is about something else.
+  await receive({type:'error', error:{code:'other'}});
+  assert.deepEqual(calls, ['redirect', 'look']);
+  client.stop();
+  assert.equal(client.remark('[phone] four'), false);
+});
+
+test('an end of the call right after a word from the phone is still an end', async () => {
+  const {client, receive} = await call();
+  client.remark('[phone] one');
+  await assert.rejects(receive({type:'error', error:{code:'usage_limit_reached'}}), {code:'SKYDIVE_LIMIT'});
+});

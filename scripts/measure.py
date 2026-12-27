@@ -179,8 +179,8 @@ class Meter(Phone):
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     ask = argparse.ArgumentParser(); ask.add_argument("-s", required=True); ask.add_argument("-n", type=int, default=10); ask.add_argument("-o")
-    ask.add_argument("--level", default="1f"); ask.add_argument("--part", type=int, default=0); ask.add_argument("what", nargs="+")
-    got = ask.parse_args(); meter = Meter(got.s); meter.level = got.level; meter.part = got.part; out = {}
+    ask.add_argument("--level", default="1f"); ask.add_argument("--part", type=int, default=0); ask.add_argument("--hold", type=int, default=0); ask.add_argument("what", nargs="+")
+    got = ask.parse_args(); meter = Meter(got.s); meter.level = got.level; meter.part = got.part; meter.hold = got.hold; out = {}
     for name in got.what:
         for attempt in range(3):
             try:

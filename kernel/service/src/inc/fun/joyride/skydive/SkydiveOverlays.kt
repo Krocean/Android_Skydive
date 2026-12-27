@@ -33,7 +33,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val other = SkydivePointer(ax, true, ::covered)
     private val pointers = listOf(pointer, other)
     private var last = pointer
-    private var second: Rect? = null
+    private var halves = emptyList<Rect>()
+    private val second get() = halves.getOrNull(1)
+    /** The last picture, to find calm places in. */
+    var sight: () -> Grid? = { null }
     private fun hand(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) other else pointer
     private val ink = SkydiveInk(ax) { x, y -> hand(x, y).let { it.trace(x, y); aside(it) } }
     private val sign = SkydiveSign(ax, topInset, keys, { touched(false) }) { covered() }
@@ -140,9 +143,58 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     /** The halves of a split screen, or none. */
     fun split(halves: List<Rect>) {
-        second = halves.getOrNull(1)
-        if (second == null) { other.hide(); last = pointer }
+        val same = halves == this.halves
+        this.halves = halves
+        for (one in pointers) one.waits = if (second == null) null else ::calm
+        if (second == null) { other.hide(); last = pointer; if (pointer.waiting) pointer.hide() }
         other.targetChanged(second != null)
+        if (same || second == null) return
+        for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
+    }
+
+    /** The field that is written in. A pointer does not wait on it. */
+    private var field: Rect? = null
+    private fun Rect.box() = InkMarks.Box(left, top, right, bottom)
+
+    /** Where a pointer waits on a split screen: in its own half, off everything there is to read. */
+    private fun calm(one: SkydivePointer): PointF? {
+        val half = halves.getOrNull(pointers.indexOf(one)) ?: return null
+        val grid = sight()
+        if (layer.width == 0) return null
+        val sx = (grid?.width ?: 0) / layer.width.toFloat()
+        val sy = (grid?.height ?: 0) / layer.height.toFloat()
+        val room = InkMarks.Box(half.left + dp(8), maxOf(half.top, topInset) + dp(8), half.right - dp(8), minOf(half.bottom, layer.height - dp(24)) - dp(8))
+        val near = dp(20).toFloat()
+        val off = (ink.boxes() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(), seat?.takeIf { banner.reading },
+            one.clear?.let { RectF(it.x - near, it.y - near, it.x + near, it.y + near).box() })
+        return Placing.rest(one.room, room, one.aim?.takeIf { half.contains(it.x.toInt(), it.y.toInt()) }?.let { it.x to it.y }, off) {
+            grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
+        }?.let(one::within)
+    }
+
+    /** The screen shows something else. A moment later, a pointer that waits may lie on words. Do not wait for the
+     * whole screen to rest: a film in one half would leave the other pointer where it is. */
+    fun changed() {
+        if (second == null || tidying) return
+        tidying = true
+        layer.postDelayed(tidy, TIDY_MS)
+    }
+    private var tidying = false
+    private val tidy = Runnable {
+        tidying = false
+        for (one in pointers) if (one.waiting && one.shifts < 2 && crowded(one)) { one.shifts++; one.hide() }
+    }
+    /** What a pointer lies on cannot be seen. A line of words that begins on one side of it goes on under it. */
+    private fun crowded(one: SkydivePointer): Boolean {
+        val grid = sight() ?: return false
+        val box = one.boxes().firstOrNull() ?: return false
+        val sx = grid.width / layer.width.coerceAtLeast(1).toFloat()
+        val sy = grid.height / layer.height.coerceAtLeast(1).toFloat()
+        val left = (box.left * sx).toInt() - 1; val right = (box.right * sx).toInt() + 2
+        val top = (box.top * sy).toInt() - 1; val bottom = (box.bottom * sy).toInt() + 2
+        // At the edge of the screen there is nothing beside it.
+        return maxOf(if (left > 0) grid.busy(left - BESIDE, top, left, bottom) else 0f,
+            if (right < grid.width) grid.busy(right, top, right + BESIDE, bottom) else 0f) > CROWDED
     }
 
     /** Where the model pointed last in this window. Its words belong there. */
@@ -208,21 +260,24 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     fun restyle(words: String): Boolean {
         val next = CursorWords.read(words, CursorStyle.of(ax), CursorStyle.hasOwn(ax)) ?: return false
         next.save(ax)
-        pointer.present()
-        if (last === other) other.present()
+        pointers.forEach(SkydivePointer::present)
         return true
     }
 
     /** Text goes into a field. As on a desktop, the pointer is away until it moves again. */
     fun typing(field: Rect?) {
-        for (one in pointers) if (field == null || one === hand(field.exactCenterX(), field.exactCenterY())) one.hide()
+        this.field = field
+        for (one in pointers) if (field == null || one === hand(field.exactCenterX(), field.exactCenterY())) {
+            if (!one.waiting || field != null && one.spot?.intersects(field.box()) == true) one.hide()
+        }
     }
 
     /** The user took over. Whatever Joyride shows goes at once. */
     fun hush() { banner.leave(); ink.leave(true) }
 
-    /** Words beside the last place may lie on the next one. */
+    /** Words beside the last place may lie on the next one, and so may a pointer that waits. */
     fun unveil(at: PointF) {
+        for (one in pointers) if (one.waiting && one.spot?.let { spot -> spot.frame().apply { inset(-dp(20).toFloat(), -dp(20).toFloat()) }.contains(at.x, at.y) } == true) one.yield(at)
         val near = dp(20)
         if (RectF(banner.x - near, banner.y - near, banner.x + banner.width + near, banner.y + banner.height + near).contains(at.x, at.y)) banner.leave()
     }
@@ -250,6 +305,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** @param held the finger is down. The pointer that put it there keeps it, wherever it goes. */
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: Boolean = false) {
         ink.letGo()
+        field = null
         val at = PointF(x, y)
         val one = if (held) last else hand(x, y)
         last = one
@@ -311,6 +367,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private companion object {
         const val KEEP_MS = 1_000L
         const val SLOW_MS = 500L
+        const val TIDY_MS = 600L
+        /** Cells to look at on each side, and how much there may be to see in them. */
+        const val BESIDE = 4
+        const val CROWDED = .1f
         // From there to the display is two or three refreshes.
         const val LATE_MS = 60L
     }

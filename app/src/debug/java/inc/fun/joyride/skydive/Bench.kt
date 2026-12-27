@@ -55,7 +55,8 @@ class Bench : ContentProvider() {
                 peer = next
                 SkydivePeer.loopback = next::answer
                 val part = body.optInt("part")
-                SkydiveVideo.encoders = { org.webrtc.BenchEncoders.create(it, part) }
+                val hold = body.optLong("hold")
+                SkydiveVideo.encoders = { org.webrtc.BenchEncoders.create(it, part, hold) }
                 JSONObject().put("armed", true).put("controls", SkydiveWindows.instance != null)
             }
             "stop" -> { SkydiveForeground.active?.let { it.mainExecutor.execute { it.end() } }; peer?.close(); peer = null; JSONObject() }
@@ -67,6 +68,8 @@ class Bench : ContentProvider() {
             "colours" -> peer!!.colours(body.getJSONArray("at"))
             "script" -> peer!!.script(body)
             "watch" -> peer!!.watch(body)
+            // A phone whose split screen has no bar that services can see.
+            "blind" -> { SkydiveWindows.blindToBar = body.optBoolean("on"); JSONObject() }
             "main" -> peer!!.watchMain(body.optBoolean("on"))
             "burst" -> peer!!.burst(File(context!!.getExternalFilesDir(null), "burst"), body.optLong("ms", 3000))
             else -> error("unknown $method")

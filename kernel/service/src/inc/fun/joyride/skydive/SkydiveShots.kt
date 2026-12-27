@@ -226,8 +226,13 @@ internal class Shots(private val limit: Int = 300) {
         fun differs(a: Grid, b: Grid): Boolean? {
             // A scroll bar at the edge comes and goes by itself.
             val left = (part.left * a.width).toInt() + EDGE; val right = (part.right * a.width).toInt() - EDGE
-            val spread = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
-            val near = a.changed(b, maxOf(left, column - radius), row - radius, minOf(right, column + radius + 1), row + radius + 1, spread) ?: return null
+            var spread = IntArray(0)
+            fun around(by: Int): Float? {
+                spread = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
+                return a.changed(b, maxOf(left, column - by), row - by, minOf(right, column + by + 1), row + by + 1, spread)
+            }
+            // On a split screen a pointer waits in each half, and it may have waited here. What lies around it tells.
+            val near = around(radius) ?: (if (part === whole) null else around(2 * radius)) ?: return null
             // One digit of a label is only a few cells. A thin upright line is the blinking text cursor.
             val caret = spread[2] - spread[0] < 2 && spread[3] - spread[1] > 2
             if (spread[4] >= FEW && !caret) return true
@@ -241,7 +246,8 @@ internal class Shots(private val limit: Int = 300) {
         if (changed == null) {
             // Joyride's own cursor lay on the place in one of the two. If it was in the model's picture, the
             // place may still look as it did in the last one where it could be seen.
-            val clear = synchronized(sent) { sent.values.lastOrNull { it.at <= shot.at && it.grid != null && differs(it.grid, now) != null } }
+            // It is among the newest, so begin there. The encoder needs the lock meanwhile.
+            val clear = synchronized(sent) { sent.values.toList() }.asReversed().firstOrNull { it.at <= shot.at && it.grid != null && differs(it.grid, now) != null }
             return if (clear != null && differs(clear.grid!!, now) == false) Spot.SAME else Spot.UNKNOWN
         }
         if (!changed) return Spot.SAME

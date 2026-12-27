@@ -90,4 +90,90 @@ class SplitTest {
         s.split(emptyList())
         assertTrue(s.halves.isEmpty())
     }
+
+    private val screen = InkMarks.Box(0, 0, 1080, 2340)
+    private fun box(top: Int, bottom: Int) = InkMarks.Box(0, top, 1080, bottom)
+    private fun SplitGap.at(now: Long, vararg windows: InkMarks.Box) = find(screen, windows.toList(), 2.8f, now)
+
+    @Test fun twoWindowsThatFillTheScreenLeaveAGap() {
+        assertEquals(box(1150, 1180), SplitGap().at(0, box(0, 1150), box(1180, 2340)))
+        // In any order, and with the system's bars left out.
+        assertEquals(box(1150, 1180), SplitGap().at(0, box(1180, 2205), box(90, 1150)))
+        // Uneven halves, and windows that touch or overlap a little.
+        assertEquals(box(700, 712), SplitGap().at(0, box(0, 700), box(712, 2340)))
+        assertEquals(box(1160, 1170), SplitGap().at(0, box(0, 1170), box(1160, 2340)))
+        assertEquals(InkMarks.Box(530, 0, 550, 2340), SplitGap().at(0, InkMarks.Box(0, 0, 530, 2340), InkMarks.Box(550, 0, 1080, 2340)))
+    }
+
+    @Test fun aWholeScreenHasNoGap() {
+        for (windows in listOf(listOf(screen), listOf(screen, box(1400, 2340)), listOf(box(0, 1150)), emptyList(),
+            listOf(screen, InkMarks.Box(200, 600, 900, 1500)), // a floating window
+            listOf(box(0, 1150), InkMarks.Box(100, 1180, 980, 2340)), // not as wide as the screen
+            listOf(box(0, 200), box(220, 2340)), // hardly anything is left of the first
+            listOf(box(0, 900), box(1300, 2340)))) assertNull("$windows", SplitGap().find(screen, windows, 2.8f, 0))
+    }
+
+    @Test fun theHalvesStayWhereTheyAreWhileWindowsMove() {
+        val gaps = SplitGap()
+        val gap = box(1150, 1180)
+        assertEquals(gap, gaps.at(0, box(0, 1150), box(1180, 2340)))
+        // The next page of the lower app slides in.
+        assertEquals(gap, gaps.at(100, box(0, 1150), InkMarks.Box(300, 1180, 1380, 2340)))
+        // The keyboard has pushed both up.
+        assertEquals(gap, gaps.at(200, box(-700, 450), box(1200, 1600)))
+        // One of them has no window for a moment, but not for ever.
+        assertEquals(gap, gaps.at(300, box(0, 1150)))
+        assertEquals(gap, gaps.at(1_700, box(0, 1150)))
+        assertNull(gaps.at(1_900, box(0, 1150)))
+        // One app has taken the whole screen.
+        assertEquals(gap, gaps.at(2_000, box(0, 1150), box(1180, 2340)))
+        assertNull(gaps.at(2_100, box(0, 1150), screen))
+        assertNull(gaps.at(2_200, box(0, 1150)))
+        // The bar was moved.
+        assertEquals(gap, gaps.at(3_000, box(0, 1150), box(1180, 2340)))
+        assertEquals(box(800, 830), gaps.at(3_100, box(0, 800), box(830, 2340)))
+    }
+
+    @Test fun aPageThatPushesAnotherAsideIsNoSplit() {
+        for (x in listOf(-900, -540, -300)) assertNull(SplitGap().find(screen, listOf(InkMarks.Box(x, 0, x + 1080, 2340), InkMarks.Box(x + 1080, 0, x + 2160, 2340)), 2.8125f, 0))
+        for (y in listOf(-1700, -1170, -600)) assertNull(SplitGap().find(screen, listOf(box(y, y + 2340), box(y + 2340, y + 4680)), 2.8125f, 0))
+    }
+
+    @Test fun theKeyboardPushesBothHalvesUp() {
+        val gaps = SplitGap()
+        assertEquals(box(1156, 1184), gaps.find(screen, listOf(box(0, 1156), box(1184, 2340)), 2.8125f, 0))
+        // Android says where the windows would be, or only what is left of them.
+        assertEquals(box(756, 784), gaps.find(screen, listOf(box(-400, 756), box(784, 1940)), 2.8125f, 10, 1500))
+        assertEquals(box(756, 784), SplitGap().find(screen, listOf(box(0, 756), box(784, 1500)), 2.8125f, 10, 1500))
+        // The upper one is almost gone. The halves are still there.
+        assertEquals(box(756, 784), gaps.find(screen, listOf(box(0, 200), box(228, 1500)), 2.8125f, 20, 1500))
+        assertEquals(box(1156, 1184), gaps.find(screen, listOf(box(0, 1156), box(1184, 2340)), 2.8125f, 30))
+        assertNull(gaps.find(screen, listOf(screen), 2.8125f, 40))
+    }
+
+    @Test fun aHandleTellsWhereTheBarIs() {
+        val lying = InkMarks.Box(0, 0, 2340, 1080)
+        assertEquals(box(1103, 1237), SplitGap.along(screen, InkMarks.Box(427, 1103, 652, 1237)))
+        assertEquals(box(1100, 1240), SplitGap.along(screen, InkMarks.Box(470, 1100, 610, 1240)))
+        assertEquals(InkMarks.Box(1100, 0, 1240, 1080), SplitGap.along(lying, InkMarks.Box(1100, 470, 1240, 610)))
+        assertEquals(InkMarks.Box(1160, 0, 1180, 1080), SplitGap.along(lying, InkMarks.Box(1160, 0, 1180, 1080)))
+        assertNull(SplitGap.along(screen, screen))
+    }
+
+    @Test fun aPointerWaitsWhereThereIsNothingToRead() {
+        val half = InkMarks.Box(20, 1200, 1060, 2260)
+        val place = Placing.rest(120, half, 500f to 1700f, emptyList()) { 0f }!!
+        // Near the last place, but off it.
+        assertFalse(place.intersects(InkMarks.Box(440, 1640, 560, 1760)))
+        assertTrue(kotlin.math.hypot((place.left + place.right) / 2f - 500, (place.top + place.bottom) / 2f - 1700) < 250)
+        // Words everywhere but in the lower right corner.
+        val calm = Placing.rest(120, half, 500f to 1700f, emptyList()) { if (it.left > 850 && it.top > 2000) 0f else .4f }!!
+        assertTrue(calm.left > 850 && calm.top > 2000)
+        // It never leaves its half, and keeps off what Joyride shows itself.
+        val note = InkMarks.Box(20, 1200, 1060, 2100)
+        assertTrue(Placing.rest(120, half, 500f to 1700f, listOf(note)) { 0f }!!.let { it.top >= 2100 && it.bottom <= 2260 && it.left >= 20 && it.right <= 1060 })
+        assertNull(Placing.rest(120, InkMarks.Box(20, 1200, 1060, 1300), null, emptyList()) { 0f })
+        assertEquals(540, Placing.rest(120, half, null, emptyList()) { 0f }!!.let { (it.left + it.right) / 2 }, 60)
+    }
+    private fun assertEquals(expected: Int, actual: Int, off: Int) = assertTrue("$actual", kotlin.math.abs(expected - actual) <= off)
 }

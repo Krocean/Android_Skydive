@@ -111,7 +111,9 @@ internal object SkydiveEditor {
             if (!usable(focus, target)) return no("not editable")
             focus
         }
-        var (connection, info) = (if (keyboard) connect(ax, target.app) else null) ?: (null to null)
+        // The keyboard writes where the focus is. On a split screen both halves can show the same app.
+        val here = target.panes.isEmpty() || ax.windows.any { it.id == target.id && it.isFocused }
+        var (connection, info) = (if (keyboard && here) connect(ax, target.app) else null) ?: (null to null)
         if (node != null && !usable(node, target)) return Reply.STALE
         // Android can lose track of a field that empties itself as it opens, as an address bar does.
         // The connection then swallows everything. The field itself still takes text.

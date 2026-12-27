@@ -26,6 +26,8 @@ internal class BenchPeer(context: Context, config: JSONObject) : AutoCloseable {
     private val opened = CompletableDeferred<Unit>()
     private val stamps = ConcurrentHashMap<Long, Long>()
     private val results = LinkedBlockingQueue<JSONObject>()
+    /** What the phone has written to the model. */
+    private val texts = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val events = LinkedBlockingQueue<JSONObject>()
     private var batch = 0
     private var serial = 0
@@ -130,6 +132,7 @@ internal class BenchPeer(context: Context, config: JSONObject) : AutoCloseable {
                 .put("client_event_id", event.getString("event_id")).toString())
         } else {
             events += event
+            if (event.optString("type") == "input.text.append") texts += event.getString("text")
             if (event.optString("type") == "input.text.append") text(JSONObject().put("type", "input.accepted")
                 .put("delivery", "inference_transport").put("client_event_id", event.getString("event_id"))
                 .put("submission_id", event.opt("submission_id")).toString())
@@ -298,7 +301,7 @@ internal class BenchPeer(context: Context, config: JSONObject) : AutoCloseable {
     }
 
     fun state(): JSONObject = synchronized(this) {
-        JSONObject().put("stamp", last?.first ?: 0).put("width", last?.second?.width ?: 0).put("height", last?.second?.height ?: 0)
+        JSONObject().put("texts", JSONArray(texts)).put("stamp", last?.first ?: 0).put("width", last?.second?.width ?: 0).put("height", last?.second?.height ?: 0)
             .put("quiet_ms", if (lastAt == 0L) -1 else SystemClock.elapsedRealtime() - lastAt).put("frames", frames)
             .put("window", SkydiveForeground.active?.generation ?: -1)
             .put("video", Regex("profile-level-id=\\w+").findAll(answered).map { it.value }.distinct().joinToString())

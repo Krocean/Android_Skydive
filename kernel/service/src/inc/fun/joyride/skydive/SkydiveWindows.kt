@@ -18,14 +18,21 @@ class SkydiveWindows : AccessibilityService() {
     companion object {
         var instance: SkydiveWindows? = null
             private set
+        /** For tests: a phone that does not show services the bar of its split screen. */
+        @Volatile internal var blindToBar = false
         private const val BURST_MS = 40L
         private const val LEAVING_MS = 1_000L
         private const val TYPING_MS = 250L
         private const val TORN_MS = 3_000L
         private const val TURN_MS = 16L
+        private const val LATE_MS = 1_000L
+        // Android's file list and picker, Samsung's and Google's.
+        private val ASKED = setOf("com.android.documentsui", "com.google.android.documentsui", "com.sec.android.app.myfiles",
+            "com.google.android.apps.nbu.files")
     }
     override fun onServiceConnected() {
         instance = this
+        lists // Read it now, not at the first press.
         // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
@@ -72,7 +79,7 @@ class SkydiveWindows : AccessibilityService() {
         val box = android.graphics.Rect()
         all.firstOrNull { it.isFocused }?.root?.takeIf { box.also(it::getBoundsInScreen).contains(x, y) }?.let { return it }
         // On a split screen the other half has no focus until it is touched.
-        if (all.none { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }) return null
+        if (bar(all) == null) return null
         return all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && box.also(it::getBoundsInScreen).contains(x, y) }?.root
     }
 
@@ -82,11 +89,31 @@ class SkydiveWindows : AccessibilityService() {
     /** One half of a split screen, and the window in front there. */
     data class Pane(val id: Int, val app: String, val box: android.graphics.Rect)
 
+    private fun handle(all: List<AccessibilityWindowInfo>) =
+        if (blindToBar) null else all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }
+    private val gaps = SplitGap()
+    private fun android.graphics.Rect.box() = InkMarks.Box(left, top, right, bottom)
+    /** The bar between the halves of a split screen. Null when the screen is whole. */
+    private fun bar(all: List<AccessibilityWindowInfo>): android.graphics.Rect? {
+        val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds.box()
+        val gap = gaps.find(screen, all.filter { it.isApp }.map { window -> android.graphics.Rect().also(window::getBoundsInScreen).box() },
+            resources.displayMetrics.density, android.os.SystemClock.uptimeMillis(), keyboardTop(all) ?: screen.bottom)
+            ?: handle(all)?.let { SplitGap.along(screen, android.graphics.Rect().also(it::getBoundsInScreen).box()) }
+        return gap?.let { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
+    }
+    /** Whether the bar offers services to move it. */
+    val movesBar get() = handle(windows) != null
+
+    /** The windows by kind and place, for the record of a call. Nothing of what is in them. */
+    fun layout() = windows.filter { it.displayId == 0 }.joinToString(" ") { window ->
+        val box = android.graphics.Rect().also(window::getBoundsInScreen)
+        "${window.type}${if (window.isFocused) "*" else ""}${if (window.isInPictureInPictureMode) "p" else ""}[${box.left},${box.top},${box.right},${box.bottom}]"
+    }
+
     /** The halves themselves. Null when the screen is whole. */
     private fun boxes(all: List<AccessibilityWindowInfo>): List<android.graphics.Rect>? {
-        val line = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER } ?: return null
         // Windows slide and grow while an app goes from page to page. The bar between the halves stays where it is.
-        val bar = android.graphics.Rect().also(line::getBoundsInScreen)
+        val bar = bar(all) ?: return null
         val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val gap = (5 * resources.displayMetrics.density).toInt()
         return (if (bar.width() > bar.height())
@@ -110,7 +137,7 @@ class SkydiveWindows : AccessibilityService() {
     /** The bar between two halves lets services move it. Give the half with this app the whole screen. */
     fun widen(app: String, turn: Int): Boolean {
         val half = apps().takeIf { it.size == 2 }?.indexOf(app)?.takeIf { it >= 0 } ?: return false
-        val root = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }?.root ?: return false
+        val root = handle(windows)?.root ?: return false
         val handle = root.first(12) { node -> node.actionList.any { it.label != null } } ?: return false
         val offers = handle.actionList.filter { it.label != null }
         val names = runCatching { packageManager.getResourcesForApplication(root.packageName.toString()) }.getOrNull()
@@ -125,7 +152,7 @@ class SkydiveWindows : AccessibilityService() {
     fun pull(app: String): Pair<android.graphics.PointF, android.graphics.PointF>? {
         val all = windows
         val half = apps().takeIf { it.size == 2 }?.indexOf(app)?.takeIf { it >= 0 } ?: return null
-        val bar = android.graphics.Rect().also { box -> (all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER } ?: return null).getBoundsInScreen(box) }
+        val bar = bar(all) ?: return null
         val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
         val from = android.graphics.PointF(bar.exactCenterX(), bar.exactCenterY())
         val share = if (half == 0) .96f else .04f
@@ -144,13 +171,21 @@ class SkydiveWindows : AccessibilityService() {
     /** The view with the focus in one window. */
     fun focus(window: Int) = windows.firstOrNull { it.id == window }?.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
 
-    /** Whether a finger here still lands in this half. The other one may have brought up the keyboard, or a window over
-     * both. Only the system answers, never a busy app. @param typing whether the keyboard was there before */
-    fun reaches(half: android.graphics.Rect, x: Int, y: Int, typing: Boolean): Boolean {
+    /** Whether a finger here still lands in the half with this number. The other one may have brought up the keyboard, or a
+     * window over both. When the keyboard comes or goes both halves move, and the place may be in the other one by now.
+     * Only the system answers, never a busy app. @param side -1 for the bar between them
+     * @param typing whether the keyboard was there before */
+    fun reaches(target: Target, side: Int, x: Int, y: Int, typing: Boolean): Boolean {
+        val all = windows
         val area = android.graphics.Region()
-        val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) &&
-            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return false
-        return if (top.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) typing else top.inside(half)
+        val top = all.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) &&
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return side < 0
+        if (top.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return typing
+        val known = target.panes.indexOfFirst { it.id == top.id }
+        if (known >= 0) return known == side
+        // The app has opened another window since.
+        val half = boxes(all)?.getOrNull(side) ?: return false
+        return half.contains(x, y) && top.inside(half)
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
@@ -197,12 +232,13 @@ class SkydiveWindows : AccessibilityService() {
         java.util.concurrent.LinkedBlockingQueue()) { Thread(it, "window beside") }.apply { allowCoreThreadTimeOut(true) }
 
     // The deepest nodes under a point, outermost first.
-    private fun under(x: Int, y: Int): List<AccessibilityNodeInfo> {
+    private fun under(x: Int, y: Int, pages: Boolean = true): List<AccessibilityNodeInfo> {
         val path = mutableListOf<AccessibilityNodeInfo>()
         val box = android.graphics.Rect()
         var node = root(x, y)
         while (node != null && path.size < 60) {
             path.add(node)
+            if (!pages && node.className == "android.webkit.WebView") return emptyList()
             val from: AccessibilityNodeInfo = node
             node = (from.childCount - 1 downTo 0).firstNotNullOfOrNull { i ->
                 from.getChild(i)?.takeIf { it.isVisibleToUser && box.also(it::getBoundsInScreen).contains(x, y) }
@@ -216,7 +252,7 @@ class SkydiveWindows : AccessibilityService() {
         ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }
 
     /** Where the keyboard begins, if it is up. A scroll that starts on it types or does nothing. */
-    fun keyboardTop() = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
+    fun keyboardTop(all: List<AccessibilityWindowInfo> = windows) = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
         android.graphics.Region().also(it::getRegionInScreen).bounds.takeIf { box -> box.height() > 80 * resources.displayMetrics.density }?.top
     }
 
@@ -229,27 +265,42 @@ class SkydiveWindows : AccessibilityService() {
         private set
     /** Keep the keyboard away while the model works. One that is up stays until it goes: nothing on the screen may move
      * between a picture and the touch it led to. */
-    @Synchronized fun hush() {
-        if (!quiet && SkydiveForeground.active != null && keyboardTop() == null)
+    @Synchronized fun hush(still: () -> Boolean) {
+        if (!quiet && SkydiveForeground.active != null && keyboardTop() == null && still())
             quiet = softKeyboardController.setShowMode(SHOW_MODE_HIDDEN)
     }
     /** The keyboard comes again when a field next asks for it. An app that has asked in vain still believes that it has
      * the keyboard, and would not ask. It learns the truth when the keyboard is sent away, so that happens once more.
-     * @param again even if it may come already, as long as it has not */
-    @Synchronized fun unhush(again: Boolean = false) {
-        if (!quiet && !(again && keyboardTop() == null)) return
+     * @param again even if it may come already, as long as it has not
+     * @param last the work is over, and nobody watches the user's finger any more */
+    @Synchronized fun unhush(again: Boolean = false, last: Boolean = false) {
+        val now = android.os.SystemClock.uptimeMillis()
+        spare = if (last) 2 else 0
+        if (!quiet && !(again && keyboardTop() == null)) {
+            // A finger may have brought the keyboard back just before the end.
+            if (last && now - loudAt < 2 * LATE_MS) main.postDelayed(late, LATE_MS)
+            return
+        }
+        loudAt = now
         quiet = false
         turn = 0
         louder.run()
     }
     private var turn = 0
-    private val louder = object : Runnable {
+    private val louder: Runnable = object : Runnable {
         override fun run(): Unit = synchronized(this@SkydiveWindows) {
             main.removeCallbacks(this)
             if (quiet) return
             softKeyboardController.setShowMode(if (turn == 1) SHOW_MODE_HIDDEN else SHOW_MODE_AUTO)
             if (++turn < 3) main.postDelayed(this, TURN_MS)
+            else if (spare > 0) { spare--; main.postDelayed(late, LATE_MS) }
         }
+    }
+    private var spare = 0
+    private var loudAt = 0L
+    /** A finger may have come to a field while the keyboard was sent away once more. It asked in vain too. */
+    private val late: Runnable = Runnable {
+        if (!quiet && SkydiveForeground.active == null && listening && keyboardTop() == null) { turn = 1; louder.run() }
     }
 
     /** An item of a list that sorts its touches by what made them, and throws away those of a service.
@@ -261,9 +312,20 @@ class SkydiveWindows : AccessibilityService() {
             it.refresh() && it.isVisibleToUser && android.graphics.Rect().also(it::getBoundsInScreen).contains(x, y) }
     }
 
+    private val lists by lazy { getSharedPreferences("lists", MODE_PRIVATE) }
+    /** Whether an app is known to have such a list. */
+    fun asks(app: String?) = app != null && (app in ASKED || lists.contains(app))
+    /** Look for such a list under a press that is going out. If there is one, this press is lost, and the model sees
+     * that. The next ones will not be. */
+    fun learn(app: String, x: Int, y: Int) {
+        if (runCatching { place(x, y, false).item }.getOrNull() != null) lists.edit().putBoolean(app, true).apply()
+    }
+
     /** What a finger here would press. @param item to be asked for the press instead of touching it */
     class Place(val item: AccessibilityNodeInfo?, val editable: Boolean)
-    fun place(x: Int, y: Int) = under(x, y).let { Place(item(it, x, y), it.lastOrNull()?.isEditable == true) }
+    /** @param fields whether it matters if there is a field. Nothing in a web page is ever asked, and every step into
+     * one waits for the browser. */
+    fun place(x: Int, y: Int, fields: Boolean) = under(x, y, fields).let { Place(item(it, x, y), it.lastOrNull()?.isEditable == true) }
 
     /** The app's own notification or tile. Only the user may press those. */
     fun own(x: Int, y: Int): Boolean {
@@ -374,7 +436,9 @@ class SkydiveWindows : AccessibilityService() {
     data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
                       val input: Binding? = null, val panes: List<Pane> = emptyList(), val torn: Boolean = false) {
         /** The half under a point. Null beside both, and on a screen that is not split. */
-        fun pane(x: Float, y: Float) = panes.firstOrNull { it.box.contains(x.toInt(), y.toInt()) }
+        fun pane(x: Float, y: Float) = panes.getOrNull(side(x, y))
+        /** Its number. -1 beside both. */
+        fun side(x: Float, y: Float) = panes.indexOfFirst { it.box.contains(x.toInt(), y.toInt()) }
         /** Whether the same windows are in front. In a split screen the focus goes back and forth between two of them. */
         fun beside(other: Target) = if (panes.isEmpty() || other.panes.isEmpty()) id == other.id && app == other.app
             else panes.map { it.id to it.app } == other.panes.map { it.id to it.app }

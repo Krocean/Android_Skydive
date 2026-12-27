@@ -57,6 +57,8 @@ function serviceError(event, beforeCreation) {
 // Names the service gives its errors and events. Its texts can quote what was typed or shown, so they are never kept.
 const plainName = value => typeof value === 'string' && /^[a-z0-9_.]{1,48}$/.test(value) ? value : 'unnamed';
 const MISHAPS = 12;
+// An error this soon after a remark is about the remark.
+const REMARK_MS = 4000;
 
 export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel, clock,
   pace = {}, note, look}) {
@@ -83,6 +85,11 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     note?.('error ' + name);
     const error = serviceError(event, false);
     if (error.code || name === 'session_expired' || name === 'invalid_session' || ++mishaps >= MISHAPS) throw error;
+    if (Date.now() - remarkAt < REMARK_MS) {
+      remarkAt = -Infinity;
+      hushed = true;
+      return note?.('remark refused');
+    }
     // The offer promised this phone's clock on every result. If that is what the service minds, go on without.
     if (clock && (name === 'invalid_event' || /timestamp|invalid|value/.test(error.message))) clock = undefined;
     redirect();
@@ -141,6 +148,18 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     const event_id = randomUUID(), submission_id = randomUUID();
     receipt = {event_id, submission_id, completion};
     send({type:'input.text.append', source:'typed', text, event_id, submission_id});
+  }
+  // A word from the phone itself, for the model alone. Nothing is dropped for it and nobody waits for its receipt.
+  // A service that does not take it says so once and gets no more. It goes at once or not at all: a step may begin
+  // a moment later, and what came of the steps before comes first.
+  let remarkAt = -Infinity, hushed = false;
+  function remark(text) {
+    const now = Date.now();
+    if (hushed || ended || disconnected || receipt || !forgiving() || outbox.length || sentAt + resultGapMs > now) return false;
+    validate(text);
+    sentAt = remarkAt = now;
+    send({type:'input.text.append', source:'typed', text, event_id:randomUUID(), submission_id:randomUUID()});
+    return true;
   }
   // One outstanding submission. Never replay text after a missing receipt.
   async function append(text) {
@@ -292,5 +311,5 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       throw error;
     }
   }
-  return {answer, receive, stop, disconnect, append, connection};
+  return {answer, receive, stop, disconnect, append, remark, connection};
 }
