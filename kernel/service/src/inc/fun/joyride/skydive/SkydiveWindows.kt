@@ -230,25 +230,24 @@ class SkydiveWindows : AccessibilityService() {
         val asked = android.os.SystemClock.uptimeMillis()
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
-        if (secret) lock(window.id, app, field) else if (field?.isEditable == true) unlock(window.id, asked)
-        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret || locked(window.id))
+        if (secret) lock(window.id, field) else if (field?.isEditable == true) unlock(window.id, asked)
+        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret)
     }
 
     /** Windows that were in a password field when the focus went elsewhere, and that field where Android names it.
      * A browser says nothing of the focus in its page while the other half of a split screen has it. */
     private val locked = java.util.concurrent.ConcurrentHashMap<Int, Lock>()
-    private class Lock(val app: String, val field: AccessibilityNodeInfo?) { val at = android.os.SystemClock.uptimeMillis() }
-    private fun lock(window: Int, app: String, field: AccessibilityNodeInfo?) {
+    private class Lock(val field: AccessibilityNodeInfo?) { val at = android.os.SystemClock.uptimeMillis() }
+    private fun lock(window: Int, field: AccessibilityNodeInfo?) {
         if (locked.size > 8) locked.keys.retainAll(windows.mapTo(HashSet()) { it.id })
-        locked[window] = Lock(app, field)
+        locked[window] = Lock(field)
     }
     /** Unless the field has taken the focus since [asked], when the window was asked. */
     private fun unlock(window: Int, asked: Long) { locked[window]?.let { if (it.at < asked) locked.remove(window, it) } }
     /** Also between two sessions. The next one may begin while another window has the focus. */
     private fun note(event: AccessibilityEvent) {
         val window = event.windowId
-        val app = event.packageName?.toString() ?: return
-        if (event.isPassword) aside.execute { lock(window, app, event.source) }
+        if (event.isPassword) aside.execute { lock(window, event.source) }
         else if (event.className == "android.widget.EditText") locked.remove(window)
     }
     private fun locked(window: Int): Boolean {
@@ -517,21 +516,21 @@ class SkydiveWindows : AccessibilityService() {
         // On the way out of the app its page is still in front, with whatever stands in that field.
         secret?.let { (app, until) -> if (app == pkg && android.os.SystemClock.uptimeMillis() < until) { hidden = true; return null } }
         val field = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) { lock(focused.id, pkg, field); hidden = true; return null }
+        if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) { lock(focused.id, field); hidden = true; return null }
         // A browser may show its page as one box, without the field inside. The keyboard still knows what it serves.
         // Elsewhere the tree is right: the keyboard is not told when a field goes away and nothing takes its place.
         val typed = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
         if (typed != null && typed.packageName == pkg && SkydiveEditor.sensitive(typed.inputType) && (field ?: root)?.isUnclear() != false) {
-            lock(focused.id, pkg, null)
+            lock(focused.id, null)
             hidden = true
             return null
         }
         // The focus has just come back to this window. Its page takes a moment to say where it is now.
         if (field?.isEditable != true && now - frontAt < LEAVING_MS && locked(focused.id)) { hidden = true; return null }
         unlock(focused.id, now)
-        // A floating window leaves the page behind it in sight, and what stands in its field.
-        if (focused.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-            all.any { it.id != focused.id && locked[it.id].let { lock -> lock != null && lock.app != pkg } && locked(it.id) }) { hidden = true; return null }
+        // Whatever has the focus now: half of a split screen, a floating window or a box of the same app leaves
+        // the page beside or behind it in sight, and what stands in its field.
+        if (all.any { it.id != focused.id && locked(it.id) }) { hidden = true; return null }
         // The picture shows both halves. What the model may not see in one of them hides the whole screen.
         val panes = panes(all, focused, pkg, beside) ?: return null
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,

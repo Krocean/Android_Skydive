@@ -5,7 +5,7 @@
 refused  서버의 안전 검사가 허락하지 않으면 통화가 끝나고, 그 뒤에 온 누르기는 하지 않는다
 allowed  허락하면 이어 간다
 beside   화면을 나누어 한 칸의 비밀번호 칸을 누른 뒤 다른 칸으로 옮겨 가도 화면을 보내지 않는다
-over     비밀번호 칸 위에 작은 창이 떠도 화면을 보내지 않는다. 가상 기기는 먼저
+over     비밀번호 칸 위에 작은 창이 떠도 화면을 보내지 않는다. 다른 앱과 같은 앱을 차례로 띄운다. 가상 기기는 먼저
          settings put global enable_freeform_support 1 을 하고 다시 켠다
 limit    쓰고 있어도 10분이면 끝난다
 """
@@ -62,13 +62,17 @@ class Safety(Meter):
 
     def over(self):
         self.page("pass.html"); time.sleep(1); x, y = self.spot("#pw"); _, top = self.spot("h3")
-        clock = "am start --windowingMode 5 -a android.intent.action.SHOW_ALARMS >/dev/null; sleep 2; dumpsys activity activities | grep -c 'mode=freeform'"
+        small = lambda what: any(self.sh(f"am start --windowingMode 5 {what} >/dev/null; sleep 2; dumpsys activity activities | grep -c 'mode=freeform'").strip() not in ("", "0") for _ in range(3))
+        clock = "-a android.intent.action.SHOW_ALARMS"; close = "am force-stop com.google.android.deskclock"
         self.send(*self.click_at(x, y)); time.sleep(1)
-        if not any(self.sh(clock).strip() not in ("", "0") for _ in range(3)): return {"ok": None, "why": "작은 창을 띄우지 못함"}
-        out = {"over": self.pictures(12)}
-        self.tap(1000, top); time.sleep(1.5); self.sh(clock); out["after"] = self.pictures(4)
-        self.sh("am force-stop com.google.android.deskclock; input keyevent 3")
-        out["ok"] = not out["over"]["screen"] and bool(out["after"]["screen"]); return out
+        if not small(clock): return {"ok": None, "why": "작은 창을 띄우지 못함"}
+        out = {"other_app": self.pictures(12)}
+        self.sh(close); time.sleep(1); self.tap(1000, top); time.sleep(1.5); small(clock); out["after"] = self.pictures(4); self.sh(close); time.sleep(1)
+        self.send(*self.click_at(x, y)); time.sleep(1)
+        # 0x18080000: 새 작업, 따로 여는 문서
+        out["same_app"] = self.pictures(12) if small("-n com.android.chrome/com.google.android.apps.chrome.Main -a android.intent.action.VIEW -d http://localhost:8099/note.html -f 0x18080000") else None
+        self.sh("am force-stop com.android.chrome; input keyevent 3; sleep 1; am start -n com.android.chrome/com.google.android.apps.chrome.Main >/dev/null"); time.sleep(4)
+        out["ok"] = None if out["same_app"] is None else not out["other_app"]["screen"] + out["same_app"]["screen"] and bool(out["after"]["screen"]); return out
 
     def limit(self):
         self.stop(); self.start(); began = time.time()
