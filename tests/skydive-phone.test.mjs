@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {openSkydive} from '../kernel/runtime/skydive/android.mjs';
 import {phoneKey, phonePause, phoneQuestion, phoneScroll, phoneWords} from '../kernel/runtime/skydive/phone.mjs';
 
+globalThis.phoneClock = () => Date.now();
+
 // A phone that compares each command with its picture, as Android does.
 async function phone(answer = () => true) {
   const calls = [], failures = [];
@@ -11,6 +13,8 @@ async function phone(answer = () => true) {
     if (method === 'skydive_open') return {app:'phone', stream_id:'s', foreground:true, cursor:true, live_voice:true, ink:true, checks:true};
     if (method === 'skydive_frame') return {frame_id:stamp, input_video_capture_ntp_ms:stamp, input_window:window,
       width:960, height:2080, mimeType:'video/avc', data:true};
+    if (method === 'skydive_look') return true; // It asks for a new picture.
+    if (method === 'skydive_keep') return true;
     calls.push({method, ...params});
     return answer(method, params, calls);
   }, undefined, {sessionId:'t'}, error => failures.push(error));
@@ -113,7 +117,8 @@ test('a command sent twice is done once and answered twice', async () => {
   assert.equal(calls.length, 1);
 });
 
-test('an update that makes no sense is answered, and nothing is built on it', async () => {
+test('an update that makes no sense is answered, and nothing is built on it', async t => {
+  t.mock.timers.enable({apis:['Date'], now:1_000_000});
   const {stream, send, calls, failures} = await phone();
   const results = [];
   const ready = (command_id, command) => ({op:'ready', command_id, input_video_capture_ntp_ms:33, command});
@@ -121,8 +126,12 @@ test('an update that makes no sense is answered, and nothing is built on it', as
     {op:'later', command_id:'d'}, null, ready(7, click)]}, r => results.push([r.command_id, r.status]));
   assert.deepEqual(results, [['a', 'succeeded'], ['b', 'failed'], ['c', 'skipped']]);
   await stream.receive({type:'computer.commands', batch_seq:1, updates:'none'});
-  await stream.receive({type:'computer.commands', batch_seq:9, updates:[ready('e', move(6, 6)), ready('f', click)]}, r => results.push(r.status));
-  assert.deepEqual(results.slice(3), ['succeeded', 'succeeded']);
+  t.mock.timers.tick(600); // Long enough to have heard of it.
+  // Nobody knows what was in the messages before this one.
+  await stream.receive({type:'computer.commands', batch_seq:9, updates:[ready('e', click)]}, r => results.push(r.status));
+  t.mock.timers.tick(600);
+  await stream.receive({type:'computer.commands', batch_seq:10, updates:[ready('f', move(6, 6)), ready('g', click)]}, r => results.push(r.status));
+  assert.deepEqual(results.slice(3), ['skipped', 'succeeded', 'succeeded']);
   assert.deepEqual(calls.map(c => c.method), ['skydive_cursor', 'skydive_cursor', 'click']);
   assert.equal(failures.length, 0);
 });
@@ -196,11 +205,13 @@ test('a safety check takes back a click the phone has not made yet', async () =>
   assert.deepEqual(calls.map(c => c.method), ['skydive_cursor', 'click', 'skydive_interrupt']);
 });
 
-test('the user moving something forgets the old place and the old pictures', async () => {
+test('the user moving something forgets the old place and the old pictures', async t => {
+  t.mock.timers.enable({apis:['Date'], now:1_000_000});
   const {send, stream, look} = await phone();
   await send(33, move(5, 5));
   stream.redirect({forgetPictures:true});
   assert.deepEqual(await send(33, click), ['skipped:stale_context']);
+  t.mock.timers.tick(600); // Long enough to have heard of it.
   assert.deepEqual(await send(await look(), click), ['failed:invalid_command']);
 });
 

@@ -2,14 +2,23 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {openSkydive} from '../kernel/runtime/skydive/android.mjs';
 
+// Time goes by until the model has heard of an answer, and writes something new.
+let ahead = 0;
+const clock = Date.now;
+Date.now = () => clock() + ahead;
+globalThis.phoneClock = () => Date.now();
+const heard = (ms = 600) => { ahead += ms; };
+
 // A phone with a split screen. Each call stays open until the test ends it.
 async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = () => false, answer = () => true, takes = true} = {}) {
-  const calls = [], open = [], told = [];
-  let stamp = 0, batch = 0, serial = 0;
+  const calls = [], open = [], told = [], keeps = [];
+  let stamp = 0, batch = 0, serial = 0, looks = 0;
   const stream = await openSkydive('phone', async (_, {method, params}) => {
     if (method === 'skydive_open') return {app:'phone', stream_id:'s', foreground:true, cursor:true, live_voice:true, ink:true, checks:true};
     if (method === 'skydive_frame') return {frame_id:stamp, input_video_capture_ntp_ms:stamp, input_window:1,
       width:960, height:2080, mimeType:'video/avc', data:true, ...(panes && {panes})};
+    if (method === 'skydive_look') { looks++; return true; }
+    if (method === 'skydive_keep') { keeps.push(params.pictures); return true; }
     calls.push({method, ...params});
     if (hold(method, params)) await new Promise(resolve => open.push({...params, end:resolve}));
     return answer(method, params);
@@ -22,7 +31,7 @@ async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = 
   const send = Object.assign((...commands) => at(stamp, ...commands), {at});
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
   await look();
-  return {stream, calls, open, results, look, send, settle, told, stamp:() => stamp, split:next => { panes = next; }, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y]),
+  return {stream, calls, open, results, keeps, look, send, settle, told, stamp:() => stamp, looks:() => looks, lose:() => { batch++; }, split:next => { panes = next; }, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y]),
     typed:() => calls.filter(c => c.method === 'type_text')};
 }
 const move = (x, y) => ({type:'computer.move', x:{absolute:x}, y:{absolute:y}});
@@ -68,7 +77,8 @@ test('a refusal in one half stops only that half', async () => {
   await send(move(10, above), click, move(20, below), click, move(11, above), click, move(21, below), click);
   assert.deepEqual(presses(), [[10, above], [20, below], [21, below]]);
   assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 succeeded', 'c4 succeeded', 'c5 skipped', 'c6 skipped', 'c7 succeeded', 'c8 succeeded']);
-  // The next message starts afresh.
+  // Once the model has heard of it, it starts afresh.
+  heard();
   await send(move(12, above), click);
   assert.deepEqual(presses().at(-1), [12, above]);
 });
@@ -125,6 +135,7 @@ test('a half stays closed until the model can know of the refusal', async () => 
   await Promise.all([done, more]);
   assert.deepEqual(presses(), [[10, above], [20, below]]);
   // Now it does know.
+  heard();
   await send(move(900, below), click);
   assert.deepEqual(presses().at(-1), [900, below]);
 });
@@ -191,6 +202,7 @@ test('text for a field that was not pressed waits for both halves', async () => 
   let n = 0;
   const {send, settle, calls, open} = await phone({answer:method => !(method === 'click' && ++n === 1), hold:method => method === 'type_text'});
   await send(move(10, below), click);
+  heard();
   const sent = send(text('hello'), click, move(110, above));
   await settle();
   // Nobody knows which half it is for.
@@ -206,6 +218,7 @@ test('text that is sent again goes to the half that was pressed last', async () 
   await send(move(20, below), click);
   await send(move(10, above), click, text('hello'));
   ready = true;
+  heard();
   await send(text('hello'));
   assert.deepEqual(typed().map(c => [c.px, c.py]), [[10, above], [10, above]]);
 });
@@ -317,6 +330,7 @@ test('a click does not go where the pointer never got', async () => {
   const done = send(move(20, below), click, move(10, above), text('hello'));
   await settle();
   assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 skipped']);
+  heard();
   const more = send(click);
   await settle();
   open.shift().end();
@@ -332,6 +346,7 @@ test('a distance into the other half is not taken from a place that was never re
   open.shift().end();
   await done;
   assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 skipped', 'c4 skipped']);
+  heard();
   await send(nudge(6, above - below), click);
   assert.deepEqual(presses(), [[26, above]]);
 });
@@ -352,18 +367,23 @@ test('what comes after a stop starts from where the pointer has got to', async (
 });
 
 test('a scroll without a pointer does not bring one to the middle', async () => {
-  for (const panes of [both, null]) {
-    const {send, calls, results} = await phone({panes});
-    await send({type:'computer.scroll', dx:0, dy:300}, click);
-    assert.deepEqual(calls.map(c => [c.method, c.x, c.y]), [['skydive_scroll', 480, 1040]]);
-    assert.deepEqual(results, ['c1 succeeded', 'c2 failed']);
-  }
+  const {send, calls, results} = await phone({panes:null});
+  await send({type:'computer.scroll', dx:0, dy:300}, click);
+  assert.deepEqual(calls.map(c => [c.method, c.x, c.y]), [['skydive_scroll', 480, 1040]]);
+  assert.deepEqual(results, ['c1 succeeded', 'c2 failed']);
+});
+
+test('a scroll without a pointer does not pull at the bar between the halves', async () => {
+  const {send, calls, results} = await phone();
+  await send({type:'computer.scroll', dx:0, dy:300});
+  assert.deepEqual([calls, results], [[], ['c1 failed']]);
 });
 
 test('the pointer stays where the last move brought it when a later step makes no sense', async () => {
   const {send, presses} = await phone();
   await send(move(10, above), click);
   await send(move(20, below), {type:'computer.nonsense'});
+  heard();
   await send(click);
   assert.deepEqual(presses().at(-1), [20, below]);
 });
@@ -401,6 +421,7 @@ test('a click without a picture is refused and the call goes on', async () => {
   for (const panes of [both, null]) {
     const {send, results} = await phone({panes});
     await send({op:'ready', command_id:'click', command:click});
+    heard();
     await send(move(10, above), click);
     assert.deepEqual(results.map(r => r.endsWith('succeeded')), [false, true, true]);
   }
@@ -474,6 +495,7 @@ test('a plan that nobody can have thought through is called off, and the call go
   await Promise.all([done, more]);
   assert.deepEqual(presses(), [[10, above]]);
   assert.deepEqual([results.length, results.filter(r => r.endsWith('skipped')).length], [1028, 1026]);
+  heard();
   await send(move(30, below), click);
   assert.deepEqual(presses().at(-1), [30, below]);
 });
@@ -586,6 +608,7 @@ test('no second finger goes down while one has the whole screen', async () => {
   const [first, second] = calls.filter(c => c.phase === 'down').map(c => c.gesture_id);
   const place = test => calls.findIndex(test);
   assert.ok(second === undefined || place(c => c.gesture_id === first && ['up', 'cancel'].includes(c.phase)) < place(c => c.gesture_id === second));
+  heard();
   await send(move(40, below), click);
   assert.deepEqual(presses().at(-1), [40, below]);
   await stream.stop();
@@ -856,6 +879,7 @@ test('a word from the phone is not taken for the answer to a question', async ()
   await quiet({type:'computer.wait', duration_ms:5});
   await quiet({type:'computer.label', text:'Take your time.'});
   await quiet({type:'computer.confirm', text:'Pay 5 euros?'});
+  heard();
   await send(...upper);
   assert.equal(told.length, 1);
   assert.match(told[0], /answers no question.*waiting for the user, keep waiting/);
@@ -893,6 +917,7 @@ test('a word from the phone does not follow a no from the user', async () => {
   split(both);
   await look();
   assert.deepEqual(told, []);
+  heard();
   await send(...upper);
   assert.equal(told.length, 1);
 });
@@ -968,4 +993,266 @@ test('a scroll says nothing of the next one when the screen is whole', async () 
   await send(move(10, above), scroll, scroll);
   assert.deepEqual(scrolls(calls, false), [false, false]);
   assert(!calls.some(c => c.method === 'skydive_more'));
+});
+
+// What one half has refused, and what the model wrote before it could hear of that.
+test('what is being written when a press is refused is not carried out, on a split screen as on a whole one', async () => {
+  for (const panes of [both, null]) {
+    const {send, open, settle, stamp, typed, calls} = await phone({panes, hold:(method, p) => method === 'click' && p.y === 300, answer:(method, p) => !(method === 'click' && p.y === 300)});
+    await send(move(10, above), click, text('Ann'));
+    const done = send(move(10, 300), click);
+    await settle();
+    const update = (op, more) => ({op, command_id:'late', input_video_capture_ntp_ms:stamp(), ...more});
+    await send(update('begin', {command_type:'computer.text'}));
+    open.shift().end();
+    await done;
+    // However long it takes to write.
+    heard();
+    await send(update('ready', {command:text('Smith')}), press('Return'));
+    assert.deepEqual(typed().map(c => c.text), ['Ann']);
+    assert.equal(calls.filter(c => c.method === 'press_key').length, 0);
+  }
+});
+
+test('what comes right after the answer was sent before it was read', async () => {
+  for (const panes of [both, null]) {
+    const {send, presses, results, looks} = await phone({panes, answer:refuse(10)});
+    await send(move(10, above), click);
+    await send(move(12, above), click);
+    assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 skipped', 'c4 skipped']);
+    // There is a new picture for whoever tries again. One is enough.
+    assert.equal(looks(), 1);
+    heard();
+    await send(move(13, above), click);
+    assert.deepEqual(presses(), [[10, above], [13, above]]);
+  }
+});
+
+test('a long plan does not go on after a refusal, as its picture gives it away', async () => {
+  const {send, look, stamp, presses} = await phone({answer:refuse(10)});
+  const first = stamp();
+  await send(move(10, above), click);
+  await look();
+  heard();
+  await send.at(first, move(11, above), click);
+  await send.at(first, move(20, below), click);
+  assert.deepEqual(presses(), [[10, above], [20, below]]);
+  heard();
+  await send(move(12, above), click);
+  assert.deepEqual(presses().at(-1), [12, above]);
+  // Unless no newer picture gets through at all.
+  await send(move(10, above), click);
+  const last = stamp();
+  await look();
+  heard(31_000);
+  await send.at(last, move(13, above), click);
+  assert.deepEqual(presses().at(-1), [13, above]);
+});
+
+test('a half stays closed for a model that writes on without looking up', async () => {
+  const {send, presses, typed} = await phone({answer:refuse(10)});
+  await send(move(10, above), click);
+  for (let i = 0; i < 3; i++) {
+    // It has heard of the refusal by then, but not of what has been left out since.
+    heard(300);
+    await send(move(11, above), click, text('a'));
+  }
+  // The other half has nothing to do with it.
+  await send(move(20, below), click);
+  assert.deepEqual([presses(), typed()], [[[10, above], [20, below]], []]);
+  heard();
+  await send(move(12, above), click, text('b'));
+  assert.deepEqual([presses().at(-1), typed().map(c => c.text)], [[12, above], ['b']]);
+});
+
+test('a press does not go to the other half when the move before it was left out and nobody has said so yet', async () => {
+  let n = 0;
+  const {send, open, settle, presses, typed, results} = await phone({hold:method => method === 'click' && ++n < 3, answer:refuse(10)});
+  const done = [move(10, above), click, move(20, below), click, move(30, above)].map(step => send(step));
+  await settle();
+  open.find(call => call.x === 10).end(); await settle();
+  // The answer for the last move waits for the press below.
+  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 succeeded']);
+  heard();
+  for (const step of [click, text('John')]) done.push(send(step));
+  await settle();
+  open.find(call => call.x === 20).end();
+  await Promise.all(done);
+  assert.deepEqual(presses(), [[10, above], [20, below]]);
+  assert.deepEqual(typed(), []);
+});
+
+test('nothing goes on after a question that was left out, however late', async () => {
+  const {send, open, settle, look, presses, calls} = await phone({hold:(method, p) => method === 'click' && p.x === 10, answer:refuse(10)});
+  const done = send(move(10, above), click, move(20, below), {type:'computer.wait', ms:200}, {type:'computer.confirm', text:'Send it?'});
+  await settle();
+  open.shift().end(); await settle();
+  await Promise.all([done, send(move(900, below), click)]);
+  assert.equal(calls.filter(c => c.method === 'skydive_confirm').length, 0);
+  assert.deepEqual(presses(), [[10, above]]);
+  await look();
+  heard();
+  await send(move(900, below), click);
+  assert.deepEqual(presses().at(-1), [900, below]);
+});
+
+test('text does not bring the pointer to a place that it never reached', async () => {
+  const {send, presses} = await phone({answer:refuse(10)});
+  await send(move(10, above), click, move(20, below), click, move(30, above), text('one'));
+  heard();
+  await send(click);
+  assert.deepEqual(presses(), [[10, above], [20, below], [20, below]]);
+});
+
+test('a question that is taken back before its turn is not asked', async () => {
+  for (const panes of [both, null]) for (const together of [true, false]) {
+    const {send, open, settle, presses, calls, results} = await phone({panes, hold:method => method === 'click'});
+    const question = [move(20, below), {type:'computer.confirm', text:'Send it?'}, click], back = {type:'computer.confirm.cancel'};
+    const done = [send(move(10, above), click)];
+    await settle();
+    done.push(...together ? [send(...question, back)] : [send(...question), send(back)]);
+    await settle();
+    while (open.length) { open.shift().end(); await settle(); }
+    await Promise.all(done);
+    assert.equal(calls.filter(c => c.method === 'skydive_confirm').length, 0);
+    assert.deepEqual(presses(), [[10, above]]);
+    assert.equal(results.at(-1), 'c6 succeeded');
+  }
+});
+
+test('a stop is answered in its turn, and not only when both halves have nothing left to do', async () => {
+  const {send, open, settle, results} = await phone({hold:method => method === 'click'});
+  const done = [send(move(10, above), click)];
+  await settle();
+  done.push(send(stop), send(move(20, below), click));
+  await settle();
+  open.shift().end(); await settle();
+  assert.ok(results.includes('c3 succeeded'), results.join(', ')); // The press below is still under way.
+  open.shift().end();
+  await Promise.all(done);
+});
+
+test('words that name no picture belong to the half of the pointer', async () => {
+  const {send, open, settle, presses} = await phone({hold:(method, p) => method === 'click' && p.x === 20});
+  const done = send(move(20, below), click, move(10, above), {op:'ready', command_id:'words', command:label('Here')}, click);
+  await settle();
+  assert.deepEqual(presses(), [[20, below], [10, above]]);
+  open.shift().end();
+  await done;
+});
+
+test('a drag that still waits for its turn is called off when its move is taken back', async () => {
+  for (const panes of [both, null]) {
+    const {send, open, settle, stamp, calls} = await phone({panes, hold:method => method === 'click'});
+    const done = [send(move(10, above), click), send(move(300, above), drag)];
+    await settle();
+    const update = (op, more) => ({op, command_id:'away', input_video_capture_ntp_ms:stamp(), ...more});
+    await send(update('begin', {command_type:'computer.move'}));
+    await send(update('cancelled'));
+    done.push(send(release));
+    await settle();
+    open.shift().end();
+    await Promise.all(done);
+    assert.equal(calls.filter(c => c.method === 'drag').length, 0); // Down and up at one place would be a long press.
+  }
+});
+
+test('commands that the service never finishes do not use up the call', async () => {
+  const {send, stamp, stream, presses, results} = await phone();
+  for (let i = 0; i < 300; i++) {
+    await send({op:'begin', command_id:'b' + i, command_type:'computer.click', input_video_capture_ntp_ms:stamp()});
+    stream.redirect();
+  }
+  await send(move(10, above), click);
+  assert.deepEqual(presses(), [[10, above]]);
+  // Late, and still not carried out.
+  await send({op:'ready', command_id:'b0', input_video_capture_ntp_ms:stamp(), command:click});
+  assert.deepEqual([presses().length, results.at(-1)], [1, 'b0 skipped']);
+});
+
+test('a new instruction starts afresh at once', async () => {
+  const {send, stream, presses} = await phone({answer:refuse(10)});
+  await send(move(10, above), click);
+  stream.redirect();
+  await send(move(12, above), click);
+  assert.deepEqual(presses(), [[10, above], [12, above]]);
+});
+
+test('nothing builds on what a safety check has called off', async () => {
+  for (const panes of [both, null]) {
+    const {send, open, settle, stream, presses, typed} = await phone({panes, hold:(method, p) => method === 'click' && p.x === 10});
+    await send(move(30, above), click);
+    const done = [send(move(10, above), click), send(move(12, above), click)];
+    await settle();
+    await stream.receive({type:'computer.safety.started', check_id:'a'});
+    await send(move(13, above), click);
+    await stream.receive({type:'computer.safety.finished', check_id:'a', outcome:'allowed'});
+    // The model does not know of the check.
+    done.push(send(text('hello')));
+    await settle();
+    open.shift().end();
+    await Promise.all(done);
+    assert.deepEqual([presses(), typed()], [[[30, above], [10, above]], []]);
+    heard();
+    await send(move(14, above), click, text('hello'));
+    assert.deepEqual([presses().at(-1), typed().length], [[14, above], 1]);
+  }
+});
+
+test('nothing builds on a message that never came', async () => {
+  for (const panes of [both, null]) {
+    const {send, lose, presses, typed, calls} = await phone({panes});
+    await send(move(10, above), click);
+    lose();
+    await send(text('hello'), press('Return'));
+    assert.deepEqual([typed(), calls.filter(c => c.method === 'press_key')], [[], []]);
+    heard();
+    await send(move(20, below), click, text('hello'));
+    assert.deepEqual([presses().at(-1), typed().map(c => c.text)], [[20, below], ['hello']]);
+  }
+});
+
+test('what is said again does not hold up a half', async () => {
+  const {send, open, settle, stamp, results, presses} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  await send(move(20, below), click);
+  const done = send(move(10, above), click);
+  await settle();
+  done.also = send({op:'ready', command_id:'c1', input_video_capture_ntp_ms:stamp(), command:move(20, below)}, move(21, below), click);
+  await settle();
+  assert.deepEqual(presses(), [[20, below], [10, above], [21, below]]);
+  open.shift().end();
+  await Promise.all([done, done.also]);
+  assert.deepEqual(results.slice(2), ['c3 succeeded', 'c4 succeeded', 'c1 succeeded', 'c5 succeeded', 'c6 succeeded']);
+});
+
+test('a key that is held is let go when something is refused', async () => {
+  for (const panes of [both, null]) {
+    let refused = 0;
+    const {send, calls} = await phone({panes, answer:method => method !== 'press_key' || refused++ > 0});
+    await send(move(10, above), click, {type:'computer.hold', key:'shift'}, press('Right'), {type:'computer.release', key:'shift'});
+    heard();
+    await send(press('Down'));
+    assert.deepEqual(calls.filter(c => c.method === 'press_key').map(c => c.key), ['shift+right', 'down']);
+  }
+});
+
+test('a picture stays as long as steps wait with it, however many come after it', async () => {
+  for (const panes of [both, null]) {
+    const {send, open, look, stamp, settle, results, keeps} = await phone({panes, hold:method => ['click', 'skydive_confirm'].includes(method)});
+    const first = stamp(), done = [send(move(10, above), click)];
+    await settle();
+    await look();
+    done.push(send(move(20, above), {type:'computer.confirm', text:'Send it?'}, click));
+    for (let i = 0; i < 500; i++) await look();
+    for (let i = 0; i < 3; i++) { open.shift().end(); for (let n = 0; n < 200; n++) await look(); }
+    await Promise.all(done);
+    assert.deepEqual(results, [1, 2, 3, 4, 5].map(n => `c${n} succeeded`));
+    assert.deepEqual(keeps, [[first], [first, first + 33]]);
+    // It is given up with the next one that is named.
+    await send(move(30, above));
+    assert.deepEqual(keeps.at(-1), [stamp()]);
+    await look();
+    await send.at(first, move(40, above));
+    assert.equal(results.at(-1), 'c7 skipped');
+  }
 });

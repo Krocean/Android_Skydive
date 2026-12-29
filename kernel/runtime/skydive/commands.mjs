@@ -140,9 +140,10 @@ export function desktopCommand(command, cursor, frame) {
 }
 
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
-// note(what) for the log, withdraw() for an open question to the user, mayHangUp(), and for the halves of a split screen
-// plan(ready, fresh, along): which steps can go on beside others and which belong together, missed(): one that needs both
-// halves was left out, and lifted(half): when the finger that is held there has gone.
+// note(what) for the log, withdraw() for an open question to the user, mayHangUp(), now() for a clock that nobody sets,
+// refused(): one was not done, and that has just been told, heard(step, entry): whether whoever has written this knew that by
+// then, and for the halves of a split screen plan(ready, fresh, along, undone): which steps can go on beside others and which
+// belong together, missed(half): one was left out there, and lifted(half): when the finger that is held there has gone.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = 0, revision = 0;
   let tail, waiting = 0;
@@ -150,6 +151,11 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   const checks = new Set();
   // Each finished command and what was answered, for a peer that sends it again.
   const pending = new Map(), completed = new Map();
+  // Steps that were not done, until whoever writes the next ones has heard of it. Up to then those build on them.
+  let undone = [];
+  // How often the user or the service has called everything off.
+  let calls = 0;
+  const now = () => manners.now?.() ?? Date.now();
   // A sleep can own the queue while a ready modifier is waiting to run.
   // Track those holds until dispatch takes over or the sequence is cancelled.
   const queuedHolds = new Set();
@@ -159,8 +165,10 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   }
   // A new instruction or safety hold can arrive during an Android gesture.
   // Finish that one dispatch, but never run the remainder of the old batch.
-  function interrupt({voiceStop = false} = {}) {
+  function interrupt({voiceStop = false, refusal = false} = {}) {
     revision++;
+    // What the user or the service has called off is no news.
+    if (!refusal) { calls++; undone = []; }
     queuedHolds.clear();
     resetCursor(voiceStop && pending.size === 0);
     // Keep only IDs. Late deltas and final updates can still arrive after
@@ -212,6 +220,12 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         if (op === 'ready') ready.push({id, again:true});
         return;
       }
+      // Those that were called off and never came to an end make room for new ones.
+      if (inOrder && pending.size >= 128 && !pending.has(id)) for (const [old, preview] of pending) if (!preview) {
+        pending.delete(old);
+        completed.set(old, {command_id:old, status:'skipped', code:'stale_context'});
+        break;
+      }
       if (completed.size >= 65536 || (!pending.has(id) && pending.size >= 128)) throw Error('Command session limit reached');
       if (skip && !(op === 'ready' && terminal)) {
         if (op === 'begin' || op === 'delta') pending.set(id, null);
@@ -226,7 +240,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       const stamp = update.input_video_capture_ntp_ms ?? previous?.stamp;
       if (op === 'cancelled') {
         // What was called off before is no news.
-        if (!(inOrder && previous === null) && breaksSequence(previous?.type)) interrupt();
+        if (!(inOrder && previous === null) && breaksSequence(previous?.type)) callOff();
         pending.delete(id);
         completed.set(id);
         return;
@@ -242,7 +256,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         return;
       }
       if (op === 'begin' && previous === undefined) {
-        pending.set(id, {stamp, type:update.command_type, text:'', points:0});
+        pending.set(id, {stamp, type:update.command_type, text:'', points:0, at:now()});
         return;
       }
       if (op === 'delta' && previous?.type === 'computer.ink' && update.field === 'points') {
@@ -267,7 +281,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       completed.set(id);
       if (ready.broken && !terminal) { ready.push({id, lost:true}); return; }
       if (command.type === 'computer.hold') queuedHolds.add(id);
-      ready.push({id, command, stamp, terminal});
+      // When it was begun, and the picture that whoever wrote it had by then.
+      ready.push({id, command, stamp, terminal, at:previous?.at ?? now(), seen:previous?.stamp ?? stamp});
       // A phone may refuse to hang up, and then it answers for the rest as well.
       return terminal && (command.type === 'computer.hangup' ? !inOrder : !endVoiceTurn);
     }
@@ -277,10 +292,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   // the next batch too. Stop and hangup always go straight to deliver.
   function continuation(ready) {
     const types = ready.filter(e => e.command).map(e => e.command.type);
-    if (!types.length || (busy && !tail && !inOrder)) return;
+    if (!types.length || (busy && !tail)) return;
     if (ready.some(entry => entry.terminal)) return;
-    // The phone checks every command against the screen, so batches can simply take turns.
-    if (inOrder) return 'turn';
     // Serialize a relative pause with input behind it, including batches
     // that contain no gesture (Back, text, etc.). Dispatch still checks
     // the revision and observation after the wait.
@@ -339,27 +352,77 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     slot.send = send;
     while (outbox[0]?.send) outbox.shift().send();
   }
-  /** Something in one half did not work out. What was still to come there may have built on it. A step that needs both
-   * halves is left out then, and what comes after that one may have built on it in either half. */
-  function lapse(half) { leaveOut(line, new Set([half])); }
+  function tell(step, result, report) {
+    step.told = now();
+    report(result, false);
+    if (step.no) manners.refused?.();
+  }
+  /** The halves that a step needs. Saying something again, taking back a question and the end touch nothing. */
+  const reach = ({command, again, terminal}, half) => again || terminal || command?.type === 'computer.confirm.cancel' ? [] : half === undefined ? [0, 1] : [half];
+  /** Steps that nobody has a plan for. */
+  const bare = (ready, called) => ready.map(entry => ({own:reach(entry), type:entry.command?.type, seen:entry.seen, called}));
+  /** This step was not done. */
+  function deny(step) {
+    // Nothing builds on words.
+    if (step.no || step.light || !step.own.length || step.called !== calls) return;
+    step.no = true;
+    undone.push(step);
+  }
+  /** Leave out what may build on something that did not work out in these halves. A step that needs both is left out then, and
+   * what comes after that one may have built on it in either half. */
   function leaveOut(steps, lost) {
     for (const step of steps) if (step.own.some(n => lost.has(n))) {
       step.off = true;
-      if (!step.light) for (const n of step.own) lost.add(n);
+      if (step.light) continue;
+      deny(step);
+      for (const n of step.own) lost.add(n);
     }
   }
-  async function spread(ready, plan, report, started) {
+  /** Nothing is left of the plan, and whoever has made it does not know that yet. */
+  function callOff() {
+    leaveOut(line, new Set([0, 1]));
+    interrupt({refusal:true});
+  }
+  /** What is under way in this half did not work out. Without a half it is what needs both, and nothing is left of the plan. */
+  function refuse(half) {
+    const {step} = halves[half ?? 0];
+    if (step) deny(step);
+    if (half === undefined) callOff(); else leaveOut(line, new Set([half]));
+  }
+  /** A question that still waits for its turn is not asked any more, and nothing goes on as if it had been answered. */
+  function withdraw(steps) {
+    const i = steps.findLastIndex(step => step.type === 'computer.confirm' && !step.off);
+    if (i < 0) return;
+    // Nobody waits for its answer any more either.
+    Object.assign(steps[i], {off:true, light:true});
+    leaveOut(steps.slice(i + 1), new Set([0, 1]));
+  }
+  /** The halves in which something was not done, as far as whoever wrote these could not know. */
+  function recall(ready) {
+    const behind = undone.filter(step => ready.some(entry => entry.command && !manners.heard(step, entry)));
+    // What names no picture proves nothing about what comes after it.
+    if (ready.some(entry => entry.seen !== undefined)) undone = behind;
+    return new Set(behind.flatMap(step => step.own));
+  }
+  /** Leave out what builds on something that was not done, without knowing that. */
+  function heed(ready, steps, lost) {
+    steps.forEach((step, i) => {
+      // It was called off while it was being written.
+      if (ready[i].lost) for (const n of step.own) lost.add(n);
+      leaveOut([step], lost);
+      if (step.type === 'computer.confirm.cancel') withdraw([...line, ...steps.slice(0, i)]);
+    });
+    for (const step of steps) if (step.own.length) line.add(step);
+  }
+  async function spread(ready, steps, report, started) {
     const prior = tail;
     if (prior?.kind !== 'halves') for (const half of halves) { half.end = prior?.promise; half.tap = undefined; }
     const current = {kind:'halves', ...Promise.withResolvers()};
     tail = current;
     busy++;
     waiting += ready.length;
-    plan.steps.forEach(step => { step.own = step.half === undefined ? [0, 1] : [step.half]; });
-    // A refusal that waits for its turn to be told is not known to whoever has sent these.
-    leaveOut(plan.steps, new Set(outbox.flatMap(slot => slot.no && slot.at === revision ? slot.no : [])));
     const jobs = ready.map(({id, command, stamp, senseless, again, lost}, i) => {
-      const step = plan.steps[i], {half, place, after, act} = step;
+      const step = steps[i], {half, place, after, act} = step;
       const slot = {};
       outbox.push(slot);
       if (again) {
@@ -369,14 +432,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       const own = step.own.map(n => halves[n]);
       const before = (after ? halves : own).map(h => h.end);
       const fresh = () => started === revision && !step.off;
-      line.add(step);
       const job = (async () => {
         await Promise.all(before);
         if (act && !act.begun && fresh()) await begin(act);
         line.delete(step);
+        for (const h of own) h.step = step;
         let status = 'skipped', code = 'stale_context';
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
-        if (senseless) { interrupt(); status = 'failed'; code = undefined; }
+        if (senseless) { refuse(); status = 'failed'; code = undefined; }
         else if (command?.type === 'computer.confirm.cancel') status = 'succeeded';
         else if (command && fresh()) {
           // The second of two quick clicks needs both halves when text comes after it.
@@ -387,12 +450,13 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           for (const h of own) h.tap = result.tap;
           if (result.invalid) { status = 'failed'; code = result.code; }
           else if (!result.interrupted) status = 'succeeded';
-        } else if (lost || command && own.length > 1 && !step.light) manners.missed?.();
+        } else if (lost || command && !step.light) manners.missed?.(half);
         step.over = true;
-        if (status !== 'succeeded' && !step.light) { slot.no = step.own; slot.at = started; }
+        for (const h of own) h.step = undefined;
+        if (status !== 'succeeded') deny(step);
         const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
         completed.set(id, result);
-        answer(slot, () => report(result, false));
+        answer(slot, () => tell(step, result, report));
       })().finally(() => { if (act) settle(act); });
       for (const h of own) h.end = job;
       return job;
@@ -412,7 +476,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     if (event.type === 'computer.safety.started') {
       if (checks.size && !inOrder) throw Error('Overlapping safety checks');
       checks.add(identifier(event.check_id));
-      interrupt();
+      callOff();
       return;
     }
     if (event.type === 'computer.safety.finished') {
@@ -426,7 +490,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     }
     if (checks.size && !inOrder) throw Error('Command delivery paused');
     const {batch_seq:batch, updates} = event;
-    if (inOrder) return receiveOnPhone(batch, updates, report, skip || checks.size > 0);
+    if (inOrder) return receiveOnPhone(batch, updates, report, skip);
     if (event.type !== 'computer.commands' || !Number.isSafeInteger(batch) || batch < 0 ||
         (lastBatch !== undefined && batch !== lastBatch + 1) ||
         !Array.isArray(updates) || updates.length > 128) throw Error('Invalid command batch');
@@ -437,35 +501,53 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     if (!Array.isArray(updates) || updates.length > 1024) return manners.note?.('batch');
     if (Number.isSafeInteger(batch)) {
       // Something is missing in between. What came before may have depended on it.
-      if (lastBatch !== undefined && batch > lastBatch + 1) { manners.note?.('gap'); interrupt(); }
+      if (lastBatch !== undefined && batch > lastBatch + 1) {
+        manners.note?.('gap');
+        callOff();
+        // Nor will anybody say what came of that.
+        undone.push({own:[0, 1], told:now()});
+      }
       lastBatch = Math.max(batch, lastBatch ?? batch);
     }
     // These speak about a question the user is looking at. They cannot wait for its answer.
     if (updates.some(u => u?.op === 'ready' && ['computer.confirm.cancel','computer.stop','computer.hangup'].includes(u.command?.type)))
       manners.withdraw?.();
-    return perform(updates, report, skip);
+    return performOnPhone(updates, report, skip, checks.size > 0);
+  }
+  /** [skip]: nothing of this counts any more, and whoever has sent it knows that. [held]: the service checks something, and
+   * nothing is done meanwhile. */
+  async function performOnPhone(updates, report, skip, held) {
+    const started = skip || held ? -1 : revision, called = skip ? -1 : calls;
+    const ready = collect(updates, skip || held);
+    const ends = ready.some(entry => entry.terminal), empty = !ready.some(entry => entry.command);
+    let steps = bare(ready, called), alone = true;
+    const full = started === revision && !ends && !empty && waiting + ready.length > 1024;
+    // Nobody has looked at the screen for all of these.
+    if (full) { manners.note?.('full'); callOff(); }
+    if (started !== revision) leaveOut(steps, new Set([0, 1]));
+    else {
+      const lost = recall(ready);
+      if (!ends && !empty) {
+        ({steps, alone} = manners.plan(ready, !tail, tail?.kind === 'halves', new Set(undone)));
+        steps.forEach((step, i) => Object.assign(step, {own:reach(ready[i], step.half), seen:ready[i].seen, called}));
+      }
+      heed(ready, steps, lost);
+    }
+    // A stop never waits, but whoever comes next waits for the steps before it in this message.
+    if (full || empty || ends && busy) return deliver(ready, report, started, false, steps);
+    if (!alone) return spread(ready, steps, report, started);
+    return queue('turn', ready, report, started, steps);
   }
   async function perform(updates, report, skip) {
     const started = skip ? -1 : revision;
     const ready = collect(updates, skip);
     const kind = continuation(ready);
-    if (!kind) {
-      if (!inOrder || busy || !ready.some(entry => entry.command && !entry.terminal)) return deliver(ready, report, started);
-      // A stop never waits, but whoever comes next waits for the steps before it in this message.
-      const current = {kind:'turn', ...Promise.withResolvers()};
-      tail = current;
-      try { return await deliver(ready, report, started); }
-      finally { if (tail === current) tail = undefined; current.resolve(); }
-    }
-    if (waiting + ready.length > (inOrder ? 1024 : 128)) {
-      if (!inOrder) throw Error('Too many pending command updates');
-      // Nobody has looked at the screen for all of these. What is left out here, later ones may build on.
-      manners.note?.('full');
-      interrupt();
-      return deliver(ready, report, -1);
-    }
-    const plan = inOrder && report && started === revision ? manners.plan?.(ready, !tail, tail?.kind === 'halves') : undefined;
-    if (plan && !plan.alone) return spread(ready, plan, report, started);
+    if (!kind) return deliver(ready, report, started);
+    if (waiting + ready.length > 128) throw Error('Too many pending command updates');
+    return queue(kind, ready, report, started, bare(ready));
+  }
+  /** These wait for everything before them. */
+  async function queue(kind, ready, report, started, steps) {
     waiting += ready.length;
     const prior = tail;
     const current = {kind, ...Promise.withResolvers()};
@@ -474,37 +556,45 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (prior) await prior.promise;
       // deliver checks the original revision and the adapter revalidates
       // the picture before sending anything to Home.
-      return await deliver(ready, report, started, inOrder);
+      return await deliver(ready, report, started, inOrder, steps);
     } catch (error) {
       interrupt();
       throw error;
     } finally {
-      for (const step of plan?.steps ?? []) step.over = true;
+      for (const step of steps) { step.over = true; line.delete(step); }
       waiting -= ready.length;
       if (tail === current) tail = undefined;
       current.resolve();
     }
   }
-  async function deliver(ready, report, started, waited = false) {
+  async function deliver(ready, report, started, waited = false, steps = bare(ready)) {
     // Whoever has waited for everything before is alone, even if a message after it has signed up already.
     const occupied = !waited && busy > 0;
     busy++;
     const results = [];
     const wheel = new Set();
     // Only consecutive ready commands in this delivery can form a double tap.
-    let tap;
+    let tap, step;
     function acknowledge(command_id, status, terminal = false, code = 'invalid_command') {
+      const about = step;
       const result = {command_id, status};
       if (status === 'skipped') result.code = 'stale_context';
       if (status === 'failed') result.code = code;
       completed.set(command_id, result);
+      if (status !== 'succeeded') deny(about);
       if (!report) results.push(result);
-      else if (occupied && !terminal) {
+      else if (occupied && !terminal && outbox.length) {
+        // Two halves may never be idle at once. This is told after what was sent before it.
+        const slot = {};
+        outbox.push(slot);
+        answer(slot, () => tell(about, result, report));
+      } else if (occupied && !terminal) {
         // Keep unrelated input out of the gesture. Don't report a skipped
         // command ahead of the gesture still being dispatched.
         if (deferredReports.length >= 128 && !inOrder) throw Error('Command session limit reached');
-        deferredReports.push(() => report(result, false));
-      } else report(result, terminal);
+        deferredReports.push(() => tell(about, result, report));
+      } else if (terminal) report(result, terminal);
+      else tell(about, result, report);
     }
     // Revoke input before returning an answer, even if this batch also
     // contains an action after the label. Never replay those actions.
@@ -515,7 +605,10 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       finally { await released; }
     }
     try {
-      for (const {id, command, stamp, terminal, senseless, again, lost} of ready) {
+      for (const [i, {id, command, stamp, terminal, senseless, again, lost}] of ready.entries()) {
+        step = steps[i];
+        line.delete(step);
+        if (!occupied) for (const h of halves) h.step = step;
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         const previousTap = tap;
         tap = undefined;
@@ -526,7 +619,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           continue;
         }
         if (senseless) {
-          interrupt();
+          deny(step);
+          callOff();
           acknowledge(id, 'failed');
           continue;
         }
@@ -535,8 +629,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           acknowledge(id, 'succeeded');
           continue;
         }
-        if (!command || (started !== revision && !terminal)) {
-          if (lost) manners.missed?.();
+        if (!command || step.off || (started !== revision && !terminal)) {
+          if (lost || step.off && !step.light) manners.missed?.();
           acknowledge(id, 'skipped');
           continue;
         }
@@ -574,10 +668,11 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       // Only the line-based local viewer needs a batch return value.
       if (!report) return {type:'computer.command.results', results, held_modifiers:[]};
     } finally {
+      if (!occupied) for (const h of halves) h.step = undefined;
       if (!--busy) for (const send of deferredReports.splice(0)) send();
     }
   }
-  return {receive, interrupt, lapse, get paused() { return checks.size > 0; },
+  return {receive, interrupt, refuse, get paused() { return checks.size > 0; },
     /** The model has begun a command and not finished it. */
     get writing() { return [...pending.values()].some(Boolean); }, get revision() { return revision; }};
 }

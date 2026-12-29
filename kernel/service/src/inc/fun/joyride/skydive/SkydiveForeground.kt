@@ -553,6 +553,11 @@ class SkydiveForeground : android.app.Service() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
         when (method) {
             "skydive_look" -> { peer?.refresh(); return }
+            "skydive_keep" -> {
+                val named = p.optJSONArray("pictures") ?: return
+                shots.kept = (0 until named.length()).mapTo(HashSet()) { named.optLong(it) }
+                return
+            }
             "skydive_more" -> { rolling.getOrNull(p.optInt("half", -1))?.goesOn(); return done(true) }
             "skydive_restyle" -> return done(if (controls?.restyle(p.optString("text")) == true) true else Reply.FAILED.wire)
             "skydive_confirm" -> {

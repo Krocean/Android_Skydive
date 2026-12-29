@@ -210,9 +210,12 @@ internal class Shots(private val limit: Int = 300) {
         return whole.captured(before?.grid, shot, now)
     }
 
+    /** Pictures that steps still wait with. They stay, however many come after them. */
+    @Volatile var kept: Set<Long> = emptySet()
+
     fun sent(stamp: Long, shot: Shot) = synchronized(sent) {
         sent[stamp] = shot
-        if (sent.size > limit) sent.remove(sent.keys.first())
+        while (sent.size > limit + kept.size) sent.remove(sent.keys.firstOrNull { it !in kept } ?: break)
     }
 
     operator fun get(stamp: Long): Shot? = synchronized(sent) { sent[stamp] }

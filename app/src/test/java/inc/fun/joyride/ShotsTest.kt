@@ -32,6 +32,22 @@ class ShotsTest {
         assertFalse("nothing to compare with", s.still(null))
     }
 
+    @Test fun aPictureStaysAsLongAsStepsWaitWithIt() {
+        val s = Shots(3)
+        fun sent(at: Long) = s.sent(at, Shot(at, 1, grid(list(0))))
+        (1L..3L).forEach(::sent)
+        s.kept = setOf(2)
+        (4L..9L).forEach(::sent)
+        assertEquals(listOf(2L, 7L, 8L, 9L), (1L..9L).filter { s[it] != null })
+        // They take no room from the new ones.
+        s.kept = setOf(2, 7, 8, 9)
+        (10L..15L).forEach(::sent)
+        assertEquals(listOf(2L, 7L, 8L, 9L, 13L, 14L, 15L), (1L..15L).filter { s[it] != null })
+        s.kept = emptySet()
+        sent(16)
+        assertEquals(listOf(14L, 15L, 16L), (1L..16L).filter { s[it] != null })
+    }
+
     @Test fun aRowThatScrolledAwayUnderItsEmptyPartIsNoticed() {
         val s = shots(0L to grid(list(0)), 1000L to grid(list(6)))
         // The middle of the row is blank in both pictures. Its label is not.

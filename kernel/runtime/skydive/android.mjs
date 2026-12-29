@@ -11,6 +11,10 @@ const WHOLE_MS = 5000;
 const WORKING_MS = 20_000;
 // It cannot look at a new picture and answer any faster.
 const LOOK_MS = 500;
+// It goes by one picture for this long at most. After that no newer one gets through to it.
+const BLIND_MS = 30_000;
+// The new picture for whoever tries again is not taken before that.
+const ASK_MS = 30;
 // So many changes from one half to the other, with nothing sent for both, are a habit.
 const TURNS = 2;
 
@@ -149,12 +153,21 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       pair.last = side;
     }
   }
-  let refresh, inputEpoch = 0, lastStamp = -1, resample = false;
+  let refresh, inputEpoch = 0, lastStamp = -1, resample = false, lookedAt = -Infinity;
   // The halves take turns as they like, but each does its own steps in order.
   const sequences = [-1, -1];
   // The steps for a split screen that are not over, as they were sent, and which of those before has set [cursor] and [pressed].
-  let trail = [], sent = 0, cursorBy = 0, pressedBy = 0, forgotten = 0;
+  let trail = [], tip, sent = 0, cursorBy = 0, pressedBy = 0, forgotten = 0;
   const pictures = new Map();
+  // Those that steps still wait with. A film in one half brings thirty new ones a second, and the user may take their time
+  // to say yes.
+  let kept = new Set();
+  function keep() {
+    const named = new Set(trail.filter(step => !step.over && !step.off && pictures.has(step.stamp)).map(step => step.stamp));
+    if ([...named].every(stamp => kept.has(stamp))) return;
+    kept = named;
+    void rpc('skydive_keep', {stream_id, pictures:[...kept]}).catch(() => {});
+  }
   /** The finger that is down in this half. Without a half, whichever it is. */
   const gripped = half => [...grips].find(grip => half === undefined || grip.half === half);
   /** Moves, fresh frames and sleeps cannot make it longer. */
@@ -271,8 +284,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         pictures.set(image.input_video_capture_ntp_ms, frame);
         // A release can still refer to the button-down picture after
         // many intervening video frames. Pin only that one observation.
-        if (pictures.size > (checks ? 300 : 64)) for (const old of pictures.keys()) {
-          if ([...grips].some(grip => grip.stamp === old)) continue;
+        if (pictures.size > (checks ? 300 : 64) + kept.size) for (const old of pictures.keys()) {
+          if (kept.has(old) || [...grips].some(grip => grip.stamp === old)) continue;
           pictures.delete(old);
           break;
         }
@@ -356,7 +369,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         // The halves do not get here in the order of the steps. The pointer is where the last of those that were done has left it.
         // A scroll without a pointer is in the middle. That does not bring the pointer there.
         const press = op.method === 'click' || phase === 'down', at = op.cursor ?? (x === undefined && y === undefined ? cursor : origin);
-        if (!placed || order > cursorBy) { cursor = at; cursorBy = order ?? cursorBy; }
+        // Text goes to its field, wherever the pointer is on its way to by then.
+        const keys = op.method === 'type_text' || op.method === 'press_key';
+        if (!keys && (!placed || order > cursorBy)) { cursor = at; cursorBy = order ?? cursorBy; }
         if (press && (!placed || order > pressedBy)) { pressed = placed ? key : at; pressedBy = order ?? pressedBy; }
       }
       return {type:'command_result', command_id, frame_id, cursor};
@@ -365,8 +380,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   }
   /** What did not work in one half of the screen says nothing about the other. */
   function drop(half) {
-    if (half === undefined) return events.interrupt();
-    events.lapse(half);
+    events.refuse(half);
+    if (half === undefined) return;
     const grip = gripped(half);
     if (grip) giveUp(grip);
     wake(half);
@@ -376,9 +391,14 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     const grip = gripped();
     return grip ? grip.half ?? -1 : modifiers.length ? -1 : undefined;
   }
+  /** Whether a drag still waits for its turn, and its release has not come. */
+  function dragging() {
+    const step = trail.findLast(step => !step.over && !step.off && step.revision === events.revision && (step.grab || step.type === 'computer.release'));
+    return step?.grab === true;
+  }
   /** Who does what on a split screen. The pointer is followed in the order the steps were sent, because
    * the two halves do not get to them in that order. [fresh]: nothing is waiting before these. [along]: what is waiting
-   * goes on in two halves. */
+   * goes on in two halves. [undone]: what was not done before, and some of these were written without knowing that. */
   const beside = ({type, text}) => ['computer.label','computer.ink'].includes(type) ? !(typeof text === 'string' && phoneWords(text).question)
     : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait'].includes(type);
   const grabs = ({type, button}) => type === 'computer.drag' || type === 'computer.hold' && button != null;
@@ -398,30 +418,43 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     const sides = new Set(Array.isArray(points) ? points.map(p => halfAt(picture, ...String(p).split(',').map(Number))) : []);
     return sides.size === 1 ? [...sides][0] : -1;
   }
-  function plan(ready, fresh, along) {
+  function plan(ready, fresh, along, undone) {
     const {revision} = events, types = ready.map(({command}) => command?.type), same = ahead?.revision === revision;
-    // Go on from what is still to come, and otherwise from what has been.
-    trail = fresh ? [] : trail.filter(step => !step.over && !step.off && (step.revision === revision || step.begun && step.aimed && step.known === forgotten));
-    const last = trail.at(-1), press = trail.findLast(step => step.press && step.revision === revision);
+    // Go on from what is still to come, and otherwise from what has been. Whoever does not know that something was not done
+    // goes on from there all the same.
+    trail = trail.filter(step => step.no ? undone.has(step)
+      : !fresh && !step.over && !step.off && (step.revision === revision || step.begun && step.aimed && step.known === forgotten));
+    const press = trail.findLast(step => step.press && step.revision === revision);
     // Keys and drawings can go on in the other half when the pointer has not got to where they were planned.
     const aimed = trail.findLast(step => step.aimed);
     // Nobody knows yet what comes of a step that was under way when the rest was called off. Up to the next place that is
     // named, everything waits for that and begins where the pointer is then.
-    let at = aimed && aimed.revision !== revision ? undefined : aimed?.order > cursorBy ? aimed.at : cursor;
-    let hold = last?.revision === revision ? last.hold : holding();
+    const further = aimed?.order > cursorBy;
+    let at = aimed && aimed.revision !== revision ? undefined : further ? aimed.at : cursor;
+    // Whoever goes on from a place or a field that was never reached may know that or not. When those are in two halves, both
+    // are meant.
+    let astray = further && aimed.no;
+    let hold = tip?.revision === revision && trail.includes(tip) ? tip.hold : holding();
     let key = press?.order > pressedBy ? press.place?.key : same || fresh ? pressed : undefined;
+    if (press?.no && key?.half !== pressed?.half) key = undefined;
     const before = key;
     const places = ready.map(({command, stamp}) => {
       const order = ++sent;
       if (!command) return {side:-1, order, at};
       const {type, x, y} = command, from = at;
       try {
-        if (type === 'computer.move') at = {x:axis(x, at?.x), y:axis(y, at?.y)};
-        else if (['computer.click','computer.double_click'].includes(type) && (x != null || y != null)) at = {x:x?.absolute ?? x, y:y?.absolute ?? y};
+        if (type === 'computer.move') {
+          at = {x:axis(x, at?.x), y:axis(y, at?.y)};
+          astray &&= x?.absolute === undefined || y?.absolute === undefined;
+        } else if (['computer.click','computer.double_click'].includes(type) && (x != null || y != null)) {
+          at = {x:x?.absolute ?? x, y:y?.absolute ?? y};
+          astray = false;
+        }
       } catch { return {side:-1, order, at}; } // It is refused when its turn comes.
-      // A pause depends on no picture, and need not name one.
-      const picture = pictures.get(stamp) ?? (PAUSES.has(type) ? frame : undefined);
+      // A pause and words depend on no picture, and need not name one.
+      const picture = pictures.get(stamp) ?? (PAUSES.has(type) || stamp === undefined && harmless(type) ? frame : undefined);
       let side = at ? halfAt(picture, at.x, at.y) : -1;
+      if (astray && side !== (cursor ? halfAt(picture, cursor.x, cursor.y) : -1)) side = -1;
       // A distance from a place in the other half builds on what is done there.
       if (type === 'computer.move' && (x?.relative ?? y?.relative) !== undefined && side !== halfAt(picture, from.x, from.y)) side = -1;
       if (presses(command)) key = at && {...at, half:side < 0 ? undefined : side};
@@ -430,7 +463,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     const until = i => { const up = types.indexOf('computer.release', i); return up < 0 ? types.length : up; };
     const steps = ready.map(({command}, i) => {
       const {side, place, order, at, press, mark} = places[i], type = types[i], held = hold !== undefined;
-      const own = {place, order, at, press, revision, known:forgotten};
+      const own = {place, order, at, press, revision, known:forgotten, stamp:ready[i].stamp};
       if (!command) return Object.assign(own, {hold});
       // What is held belongs to its half as long as it stays there. Once out of it, it has the whole screen until its
       // release. While that has not come it may still get out, and what the other half had to do before must be done by then.
@@ -443,8 +476,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) || hold >= 0 && !apart(command) ? hold ?? mark ?? side : -1;
       if (type === 'computer.release') hold = undefined;
       const keys = TYPES.has(type);
-      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type), type});
+      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command),
+        grab:grabs(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type), type});
     });
+    tip = steps.findLast((_, i) => ready[i].command) ?? tip;
     // Text goes to the field that was pressed last, and so it belongs to that half. When a key on the way needs both
     // halves, the press does too: nothing may be touched between the two.
     let field = same && before && ahead.field === before.half ? before.half : undefined;
@@ -476,6 +511,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     });
     if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
     trail.push(...steps.filter((_, i) => ready[i].command));
+    keep();
     // The model writes its steps one after the other, and the phone may be at the last one by the time the next one is there.
     for (const [half, step] of rolling) if (goesOn(step)) { rolling.delete(half); void rpc('skydive_more', {stream_id, half}).catch(() => {}); }
     ahead = {field, acts, revision};
@@ -485,7 +521,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const rolling = new Map();
   /** Whether this half scrolls again right after this step. The phone then makes room for both halves to scroll at once. */
   function goesOn({half, order}) {
-    const next = half !== undefined && trail.find(step => step.order > order && !step.off && !step.light && step.type !== 'computer.move' && (step.half ?? half) === half);
+    const next = half !== undefined && trail.find(step => step.order > order && !step.off && !step.no && !step.light && step.type !== 'computer.move' && (step.half ?? half) === half);
     return Boolean(next) && next.half === half && next.type === 'computer.scroll';
   }
   /** Words on their way to the user. */
@@ -514,7 +550,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       confirming = true;
       const allowed = await rpc('skydive_confirm', {stream_id, text:phoneQuestion(body)})
         .finally(() => { confirming = false; }) === true;
-      if (!allowed) { pair.asked = true; pair.going = false; events.interrupt(); }
+      if (!allowed) { pair.asked = true; pair.going = false; events.refuse(); }
       return allowed ? {} : {invalid:true, code:'execution_failed'};
     }
     const look = ['computer.label', 'computer.ink'].includes(type) && phoneCursor(body.text);
@@ -528,7 +564,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (keyboard?.held) {
       if (!keyboard.held.length) releaseModifiers();
       else {
-        modifierTimer ??= setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
+        modifierTimer ??= setTimeout(() => drop(), timing.input.skydiveHoldMs);
         modifiers = keyboard.held;
       }
       return {};
@@ -570,6 +606,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (type === 'computer.scroll') {
       const wheel = phoneScroll(body);
       if (!wheel) return {noop:true};
+      // The middle of a split screen is the bar between its halves.
+      if (!pointer && pictures.get(stamp).panes) throw new InvalidCommand('Invalid scroll place');
       const more = goesOn(source);
       if (half !== undefined && !more) rolling.set(half, source);
       return execute({...source, wheel, more}).finally(() => rolling.delete(half));
@@ -802,10 +840,19 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => grips.size ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
+  } : undefined, () => grips.size || checks && dragging() ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
     note,
     plan,
-    missed:() => { grips.forEach(giveUp); },
+    now:monotonic,
+    // It takes a moment to hear of a step that was not done. And whoever still goes by the picture which that step went by
+    // has not looked at the screen since. So there is a new one for whoever tries again.
+    heard:({told, seen:old}, {at, seen}) => at - told >= LOOK_MS && (!(seen <= old) || lastStamp <= old) || at - told >= BLIND_MS,
+    refused:() => {
+      if (stopped || monotonic() - lookedAt < ASK_MS) return;
+      lookedAt = monotonic();
+      void rpc('skydive_look', {stream_id}).catch(() => {});
+    },
+    missed:half => { for (const grip of grips) if (half === undefined || (grip.half ?? half) === half) giveUp(grip); },
     lifted:half => gripped(half)?.promise,
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
