@@ -140,8 +140,8 @@ export function desktopCommand(command, cursor, frame) {
 }
 
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
-// note(what) for the log, withdraw() for an open question
-// to the user, mayHangUp(), and plan(ready, fresh) for the halves of a split screen: which steps can go on beside others.
+// note(what) for the log, withdraw() for an open question to the user, mayHangUp(), and for the halves of a split screen
+// plan(ready, fresh, along): which steps can go on beside others, and missed(): one that needs both of them was left out.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = false, revision = 0;
   let tail, waiting = 0;
@@ -319,14 +319,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     spreading++;
     waiting += ready.length;
     const jobs = ready.map(({id, command, stamp, senseless, again}, i) => {
-      const {half, place} = plan.steps[i];
+      const {half, place, after} = plan.steps[i];
       if (again) {
         const before = completed.get(id);
         if (before) report(before, false);
         return;
       }
       const own = half === undefined ? halves : [halves[half]];
-      const before = own.map(h => h.end), known = own.map(h => h.revision);
+      const before = (after ? halves : own).map(h => h.end), known = own.map(h => h.revision);
       const slot = {};
       outbox.push(slot);
       const job = (async () => {
@@ -336,13 +336,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         if (senseless) { interrupt(); status = 'failed'; code = undefined; }
         else if (command?.type === 'computer.confirm.cancel') status = 'succeeded';
         else if (command && started === revision && own.every((h, n) => h.revision === known[n])) {
-          const tap = own.length === 1 ? own[0].tap : undefined;
+          // The second of two quick clicks needs both halves when text comes after it.
+          const tap = own.map(h => h.tap).find(tap => tap && (own.length === 1 || tap.origin?.x === place?.x && tap.origin?.y === place?.y));
           for (const h of own) h.tap = undefined;
           const result = await execute(command, ++serial, stamp, tap, {half, ...place});
           for (const h of own) h.tap = result.tap;
           if (result.invalid) { status = 'failed'; code = result.code; }
           else if (!result.interrupted) status = 'succeeded';
-        }
+        } else if (own.length > 1) manners.missed?.();
         const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
         completed.set(id, result);
         answer(slot, () => report(result, false));
@@ -411,7 +412,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (!inOrder) throw Error('Too many pending command updates');
       return deliver(ready, report, -1);
     }
-    const plan = inOrder && report ? manners.plan?.(ready, !tail) : undefined;
+    const plan = inOrder && report ? manners.plan?.(ready, !tail, tail?.kind === 'halves') : undefined;
     if (plan) return spread(ready, plan, report, started);
     waiting += ready.length;
     const prior = tail;

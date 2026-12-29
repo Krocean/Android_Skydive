@@ -106,14 +106,172 @@ test('the pointer is followed in the order of the steps', async () => {
   assert.deepEqual(presses().at(-1), [30, below + 5]);
 });
 
-test('a drag has the whole screen to itself', async () => {
+const drag = {type:'computer.drag'}, release = {type:'computer.release'};
+const fingers = calls => calls.filter(c => ['drag', 'click', 'skydive_scroll'].includes(c.method)).map(c => c.phase ?? c.method);
+
+test('a drag from one half to the other has the whole screen to itself', async () => {
   const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
-  const done = send(move(10, above), click, move(20, below), {type:'computer.drag'}, move(20, above), {type:'computer.release'}, move(40, below), click);
+  const done = send(move(10, above), click, move(20, below), drag, move(20, above), release, move(40, below), click);
   await settle();
   assert.equal(calls.filter(c => c.method === 'drag').length, 0);
   open.shift().end();
   await done;
-  assert.deepEqual(calls.filter(c => ['drag', 'click'].includes(c.method)).map(c => c.phase ?? c.method), ['click', 'down', 'move', 'up', 'click']);
+  assert.deepEqual(fingers(calls), ['click', 'down', 'move', 'up', 'click']);
+  assert.ok(!calls.some(c => c.half));
+});
+
+test('a drag that stays in one half leaves the other one free', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:(method, p) => p.phase === 'move'});
+  const done = send(move(20, below), drag, move(20, below - 200), release, move(10, above), click, {type:'computer.scroll', dx:0, dy:300});
+  await settle();
+  assert.deepEqual(fingers(calls), ['down', 'click', 'move', 'skydive_scroll']);
+  assert.equal(calls.find(c => c.phase === 'down').half, true);
+  open.shift().end();
+  await done;
+  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7].map(n => `c${n} succeeded`));
+});
+
+test('two drags go on at the same time', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:(method, p) => p.phase === 'move'});
+  const done = send(move(10, above), drag, move(10, above + 300), release, move(20, below), drag, move(20, below - 200), {type:'computer.wait', ms:20}, release);
+  await settle();
+  const moves = calls.filter(c => c.phase === 'move'), downs = calls.filter(c => c.phase === 'down');
+  assert.deepEqual(moves.map(c => [c.x, c.y]), [[10, above + 300], [20, below - 200]]);
+  assert.deepEqual(moves.map(c => c.gesture_id), downs.map(c => c.gesture_id));
+  assert.notEqual(downs[0].gesture_id, downs[1].gesture_id);
+  for (const call of open.splice(0)) call.end();
+  await done;
+  // Each finger is lifted by its own number.
+  assert.deepEqual(calls.filter(c => c.phase === 'up').map(c => c.gesture_id), downs.map(c => c.gesture_id));
+  assert.equal(calls.filter(c => c.phase === 'cancel').length, 0);
+  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
+});
+
+test('a drag whose steps come one by one goes on beside the other half', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => p.phase === 'move' || method === 'click'});
+  const done = [move(20, below), drag, nudge(0, -200), release, move(10, above), click].map(step => send(step));
+  await settle();
+  assert.deepEqual(fingers(calls), ['down', 'click', 'move']);
+  assert.equal(calls.find(c => c.phase === 'move').y, below - 200);
+  for (const call of open.splice(0)) call.end();
+  await Promise.all(done);
+  assert.equal(calls.at(-1).phase, 'up');
+});
+
+test('a drag that may still leave its half starts when the other one has done what came before', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' || p.y === below - 100});
+  const first = send(move(10, above), click, move(20, below), drag, move(20, below - 100));
+  await settle();
+  assert.deepEqual(fingers(calls), ['click']);
+  open.shift().end();
+  await settle();
+  assert.deepEqual(fingers(calls), ['click', 'down', 'move']);
+  // It comes back into its half, and still nobody touches before it is lifted.
+  const second = send(move(20, above), move(20, below), release, move(10, above), click);
+  await settle();
+  assert.equal(calls.filter(c => c.method === 'click').length, 1);
+  open.shift().end();
+  await settle();
+  assert.deepEqual(fingers(calls), ['click', 'down', 'move', 'move', 'move', 'up', 'click']);
+  open.shift().end();
+  await Promise.all([first, second]);
+});
+
+test('a refusal takes only the finger of its half away', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:(method, p) => p.phase === 'move' && p.y > 1030, answer:(method, p) => !(p.phase === 'move' && p.y < 1030)});
+  const done = send(move(20, below), drag, move(20, below - 200), release, move(10, above), drag, move(10, above + 200), release, move(11, above), click);
+  await settle();
+  const [lower, upper] = calls.filter(c => c.phase === 'down').map(c => c.gesture_id);
+  assert.deepEqual(calls.filter(c => c.phase === 'cancel').map(c => c.gesture_id), [upper]);
+  open.shift().end();
+  await done;
+  assert.deepEqual(calls.filter(c => c.phase === 'up').map(c => c.gesture_id), [lower]);
+  assert.deepEqual(results.map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'skipped', 'skipped']);
+});
+
+test('no finger stays down when the rest of its way is called off', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:method => method === 'click', answer:method => method !== 'click'});
+  const first = send(move(10, above), click, move(20, below), drag);
+  await settle();
+  const second = send(move(20, above), release);
+  await settle();
+  open.shift().end();
+  await Promise.all([first, second]);
+  assert.deepEqual(fingers(calls), ['click', 'down', 'cancel']);
+  assert.deepEqual(results.slice(-2), ['c5 skipped', 'c6 skipped']);
+});
+
+test('a finger that is held for too long goes, and the other half goes on', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {send, open, calls, results, settle} = await phone({hold:method => method === 'click'});
+  const done = send(move(20, below), drag, {type:'computer.wait', ms:9_000}, {type:'computer.wait', ms:9_000}, release, move(10, above), click, move(11, above), click);
+  await settle();
+  t.mock.timers.tick(9_000);
+  await settle();
+  assert.equal(calls.filter(c => c.phase === 'cancel').length, 0);
+  t.mock.timers.tick(1_000);
+  await settle();
+  assert.equal(calls.filter(c => c.phase === 'cancel').length, 1);
+  open.shift().end();
+  await settle();
+  open.shift().end();
+  await done;
+  assert.equal(calls.filter(c => c.phase === 'up').length, 0);
+  assert.deepEqual(results.map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'succeeded', 'succeeded', 'succeeded', 'succeeded']);
+});
+
+test('a stop takes both fingers away', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => p.phase === 'move'});
+  const done = send(move(10, above), drag, move(10, above + 300), release, move(20, below), drag, move(20, below - 200), release);
+  await settle();
+  const stopped = send({type:'computer.stop'});
+  await settle();
+  assert.deepEqual(calls.filter(c => c.phase === 'cancel').map(c => c.gesture_id), calls.filter(c => c.phase === 'down').map(c => c.gesture_id));
+  for (const call of open.splice(0)) call.end();
+  await Promise.all([done, stopped]);
+  assert.equal(calls.filter(c => c.phase === 'up').length, 0);
+});
+
+test('text after a drag waits for both halves', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const done = send(move(10, above), click, move(20, below), drag, move(200, below), release, text('hello'));
+  await settle();
+  assert.deepEqual(fingers(calls), ['click']);
+  open.shift().end();
+  await done;
+  assert.deepEqual(calls.slice(-2).map(c => c.phase ?? c.method), ['up', 'type_text']);
+  assert.deepEqual([calls.at(-1).px, calls.at(-1).py], [20, below]);
+});
+
+test('text that came in the next message is not typed after a refusal', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:method => method === 'click', answer:method => method !== 'click'});
+  const first = send(move(10, above), click);
+  await settle();
+  const second = send(text('hello'));
+  await settle();
+  open.shift().end();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls.filter(c => c.method === 'type_text'), []);
+  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 skipped']);
+});
+
+test('two clicks on one spot stay together while the other half goes on', async () => {
+  for (const after of [[], [text('hello')]]) {
+    const {send, calls, results} = await phone();
+    await send(move(20, below), {type:'computer.wait', ms:20}, click, move(10, above), click, click, ...after);
+    assert.ok(results.every(r => r.endsWith('succeeded')));
+    assert.equal(results.length, 6 + after.length);
+    const [first, second] = calls.filter(c => c.method === 'click' && c.x === 10);
+    assert.deepEqual([first.again, second.again], [undefined, true]);
+  }
+});
+
+test('a move from where a drag began goes on from there in the next message too', async () => {
+  const {send, calls} = await phone();
+  await send(move(5, above), click);
+  await send(move(20, below), drag);
+  await send(nudge(0, -300), release, nudge(10, 0), click);
+  assert.deepEqual(calls.filter(c => ['down', 'move'].includes(c.phase) || c.method === 'click').map(c => [c.x, c.y]), [[5, above], [20, below], [20, below - 300], [30, below - 300]]);
 });
 
 test('a stop ends both halves at once', async () => {

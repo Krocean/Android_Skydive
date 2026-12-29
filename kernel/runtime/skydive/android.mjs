@@ -100,8 +100,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
   let stopped, reading = false, asked = 0, cursor, pressed, ahead, frame, stream_id, showCursor, foreground, wheel;
-  const acting = new Set(), sleeping = new Set(); // One for each half of a split screen.
-  let drag, edit, modifierTimer, modifiers = [];
+  const acting = new Set(), sleeping = new Map(); // One for each half of a split screen.
+  // The fingers that are down, with the half that each belongs to. Without one it has the whole screen.
+  const grips = new Set();
+  let edit, modifierTimer, modifiers = [];
   let liveVoice = false, ink = false;
   // The phone can compare a command with the picture it was based on. Then a
   // batch can go on after its own input, and the phone refuses what no longer fits.
@@ -139,23 +141,41 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       pair.last = side;
     }
   }
-  let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
+  let refresh, inputEpoch = 0, lastStamp = -1, resample = false;
+  // The halves take turns as they like, but each does its own steps in order.
+  const sequences = [-1, -1];
   const pictures = new Map();
-  function endDrag() {
-    if (!drag) return;
-    clearTimeout(drag.timer);
-    drag = undefined;
+  /** The finger that is down in this half. Without a half, whichever it is. */
+  const gripped = half => [...grips].find(grip => half === undefined || grip.half === half);
+  /** Moves, fresh frames and sleeps cannot make it longer. */
+  function grab(grip) {
+    grip.timer = setTimeout(() => drop(grip.half), timing.input.skydiveHoldMs);
+    grips.add(grip);
+    return grip;
+  }
+  function letGo(grip) {
+    clearTimeout(grip.timer);
+    grips.delete(grip);
+  }
+  /** Take a finger away without dropping what it holds. */
+  function giveUp(grip) {
+    letGo(grip);
+    // Cancellation never needs a fresh target. The stream and gesture
+    // ids prevent a late cancel from lifting a subsequent touch.
+    const {gesture_id, input_window} = grip;
+    if (!stopped) void rpc('drag', {stream_id, gesture_id, input_window, phase:'cancel'})
+      .catch(error => { if (!stopped) { onFailure?.(error); void stop().catch(() => {}); } });
   }
   function releaseModifiers() {
     clearTimeout(modifierTimer);
     modifierTimer = undefined;
     modifiers = [];
   }
-  function wake() { for (const nap of sleeping) nap.abort(); }
+  function wake(half) { for (const [nap, where] of sleeping) if (half === undefined || where === half) nap.abort(); }
   function stop(completed = false) {
     releaseModifiers();
     wake();
-    endDrag();
+    grips.forEach(letGo);
     return stopped ??= Promise.resolve().then(() => stream_id
       ? rpc('skydive_stop', {stream_id, ...(completed && retainDisplay && {retain_display:true})}) : undefined);
   }
@@ -239,24 +259,25 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         pictures.set(image.input_video_capture_ntp_ms, frame);
         // A release can still refer to the button-down picture after
         // many intervening video frames. Pin only that one observation.
-        if (pictures.size > (checks ? 300 : 64)) {
-          const keys = pictures.keys();
-          const oldest = keys.next().value;
-          pictures.delete(oldest === drag?.stamp ? keys.next().value : oldest);
+        if (pictures.size > (checks ? 300 : 64)) for (const old of pictures.keys()) {
+          if ([...grips].some(grip => grip.stamp === old)) continue;
+          pictures.delete(old);
+          break;
         }
       }
       return video ? image : {...image,frame_id:id};
     } catch (error) { return fail(error); }
     finally { reading = false; }
   }
-  async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, half, placed, key, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
+  async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, half, placed, key, grip, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
     active();
     if (acting.has(half)) throw Error('A command is already pending');
     const picture = capture === undefined ? frame : tapPicture ?? pictures.get(capture) ??
       (edit?.stamp === capture ? edit.picture : undefined);
     if (!picture || (capture === undefined && picture.frame_id !== frame_id)) throw Error('Stale picture');
     frame_id = picture.frame_id;
-    if (!Number.isSafeInteger(command_id) || command_id <= sequence) throw Error('Out-of-order command');
+    const own = half === undefined ? [0, 1] : [half];
+    if (!Number.isSafeInteger(command_id) || own.some(n => command_id <= sequences[n])) throw Error('Out-of-order command');
     const origin = x === undefined && y === undefined ? cursor ??
       (turn || (typeof command === 'string' && command.startsWith('scroll')) ?
         {x:Math.floor(frame.width/2), y:Math.floor(frame.height/2)} : undefined) : point(x, y, frame);
@@ -267,10 +288,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       ? action(command, origin, frame, wheel) : {method:'type_text', params:{text:typedText}};
     if (phase) {
       op.method = 'drag';
-      op.params = {...op.cursor, gesture_id:drag.gesture_id, phase};
+      op.params = {...op.cursor, gesture_id:grip.gesture_id, phase};
+      // It stays in this half, as far as anybody knows. Others may touch the rest of the screen.
+      if (phase === 'down' && half !== undefined) op.params.half = true;
     }
     const started = events.revision;
-    sequence = command_id;
+    for (const n of own) sequences[n] = command_id;
     acting.add(half);
     try {
       if (op.method || (showCursor && op.cursor)) {
@@ -324,37 +347,64 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     finally { acting.delete(half); }
   }
   /** What did not work in one half of the screen says nothing about the other. */
-  function drop(half) { if (half === undefined) events.interrupt(); else events.lapse(half); }
+  function drop(half) {
+    if (half === undefined) return events.interrupt();
+    events.lapse(half);
+    const grip = gripped(half);
+    if (grip) giveUp(grip);
+    wake(half);
+    if (ahead?.hold === half) ahead.hold = holding();
+  }
+  /** The half that something is held in. -1 when that needs the whole phone, undefined when nothing is. */
+  function holding() {
+    const grip = gripped();
+    return grip ? grip.half ?? -1 : modifiers.length ? -1 : undefined;
+  }
   /** Who does what on a split screen. The pointer is followed in the order the steps were sent, because
-   * the two halves do not get to them in that order. [fresh]: nothing is waiting before these. */
+   * the two halves do not get to them in that order. [fresh]: nothing is waiting before these. [along]: what is waiting
+   * goes on in two halves. */
   const beside = ({type, text}) => type === 'computer.label' ? typeof text === 'string' && !phoneWords(text).question
     : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait'].includes(type);
-  function plan(ready, fresh) {
-    let at = fresh ? cursor : ahead?.at, key = fresh ? pressed : ahead?.key, held = fresh ? Boolean(drag || modifiers.length) : ahead?.held;
-    const steps = ready.map(({command, stamp}) => {
-      if (!command) return {};
+  const grabs = ({type, button}) => type === 'computer.drag' || type === 'computer.hold' && button != null;
+  function plan(ready, fresh, along) {
+    const {revision} = events, types = ready.map(({command}) => command?.type);
+    let at = fresh ? cursor : ahead?.at, key = fresh ? pressed : ahead?.key;
+    let hold = fresh || ahead?.revision !== revision ? holding() : ahead.hold;
+    const places = ready.map(({command, stamp}) => {
+      if (!command) return {side:-1};
       const {type, x, y} = command;
       try {
         if (type === 'computer.move') at = {x:axis(x, at?.x), y:axis(y, at?.y)};
         else if (type === 'computer.click' && (x != null || y != null)) at = {x:x?.absolute ?? x, y:y?.absolute ?? y};
-      } catch { return {}; } // It is refused when its turn comes.
-      if (['computer.click','computer.double_click','computer.drag'].includes(type)) key = at;
-      const place = at && {...at, key, placed:true};
-      if (type === 'computer.drag' || type === 'computer.hold') held = true;
-      const half = held || !at || !beside(command) ? -1
-        : pictures.get(stamp)?.panes?.findIndex(([l, t, r, b]) => at.x >= l && at.x < r && at.y >= t && at.y < b) ?? -1;
-      if (type === 'computer.release') held = false;
-      return {half:half < 0 ? undefined : half, place};
+      } catch { return {side:-1}; } // It is refused when its turn comes.
+      if (['computer.click','computer.double_click'].includes(type) || grabs(command)) key = at;
+      // A pause depends on no picture, and need not name one.
+      const picture = pictures.get(stamp) ?? (['computer.sleep','computer.wait'].includes(type) ? frame : undefined);
+      const side = at && picture?.panes?.findIndex(([l, t, r, b]) => at.x >= l && at.x < r && at.y >= t && at.y < b);
+      return {place:at && {...at, key, placed:true}, side:side ?? -1};
+    });
+    const until = i => { const up = types.indexOf('computer.release', i); return up < 0 ? types.length : up; };
+    const steps = ready.map(({command}, i) => {
+      const {side, place} = places[i], type = types[i];
+      if (!command) return {};
+      // What is held belongs to its half as long as it stays there. Once out of it, it has the whole screen until its
+      // release. While that has not come it may still get out, and what the other half had to do before must be done by then.
+      if (type === 'computer.hold' && !grabs(command)) hold = -1;
+      else if (grabs(command)) hold = places.slice(i, until(i)).every(place => place.side === side) ? side : -1;
+      else if (hold !== undefined && hold !== side) hold = -1;
+      const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) ? hold ?? side : -1;
+      if (type === 'computer.release') hold = undefined;
+      return {half:half < 0 ? undefined : half, place, after:grabs(command) && until(i) === types.length};
     });
     // Text goes to the field that was touched last. Nothing may be touched between the two.
-    ready.forEach(({command}, i) => {
-      if (!['computer.text','computer.press','computer.hotkey'].includes(command?.type)) return;
-      const touch = ready.findLastIndex((entry, n) => n < i && ['computer.click','computer.double_click'].includes(entry.command?.type));
-      if (touch >= 0) steps[touch].half = undefined;
+    types.forEach((type, i) => {
+      if (!['computer.text','computer.press','computer.hotkey'].includes(type)) return;
+      const touch = ready.findLastIndex(({command}, n) => n < i && command && (['computer.click','computer.double_click'].includes(command.type) || grabs(command)));
+      if (touch >= 0) for (const step of steps.slice(touch, grabs(ready[touch].command) ? until(touch) + 1 : touch + 1)) step.half = undefined;
     });
     if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
-    const mine = ahead = {at, key, held}, {revision} = events;
-    return steps.some(step => step.half !== undefined) ? {steps, arrive:() => { if (revision === events.revision && !drag && mine.at) { cursor = mine.at; pressed = mine.key; } }} : undefined;
+    const mine = ahead = {at, key, hold, revision};
+    return along || steps.some(step => step.half !== undefined) ? {steps, arrive:() => { if (revision === events.revision && mine.at) { cursor = mine.at; pressed = mine.key; } }} : undefined;
   }
   /** Words on their way to the user. */
   function say(raw) {
@@ -365,9 +415,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (question) pair.going = false;
     return text.trim() ? text : raw;
   }
-  async function pause(ms) {
+  async function pause(ms, half) {
     const nap = new AbortController(), {signal} = nap;
-    sleeping.add(nap);
+    sleeping.set(nap, half);
     try { await timers.setTimeout(ms, undefined, {signal}); }
     catch (error) { if (!signal.aborted) throw error; }
     finally { sleeping.delete(nap); }
@@ -375,7 +425,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   }
   // Desktop commands on a phone that checks them. Every branch is one RPC.
   async function phone(body, source) {
-    const {type} = body, {half, placed} = source;
+    const {type} = body, {half, placed, grip:drag} = source;
     const pointer = placed ? {x:source.x, y:source.y} : cursor;
     if (type === 'computer.confirm') {
       // Only a finger on the screen can say yes. No answer, a cancel and the end of the call are all a no.
@@ -421,15 +471,14 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     edit = undefined;
     if (type === 'computer.drag' || (type === 'computer.hold' && body.button)) {
       if (!pointer || drag || (body.button ?? 'left') !== 'left') throw new InvalidCommand('Invalid drag start');
-      const timer = setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
-      drag = {gesture_id:source.command_id, input_window:pictures.get(stamp).input_window, stamp, timer};
-      return execute(source, undefined, 'down');
+      const grip = grab({gesture_id:source.command_id, input_window:pictures.get(stamp).input_window, stamp, half});
+      return execute({...source, grip}, undefined, 'down');
     }
     if (type === 'computer.release') {
       if (!drag) return {}; // Nothing is held, so everything is released.
       clearTimeout(drag.timer);
       const result = await execute(source, undefined, 'up');
-      endDrag();
+      letGo(drag);
       return result;
     }
     if (drag && type !== 'computer.move') throw new InvalidCommand('Expected drag motion or release');
@@ -466,14 +515,17 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   }
   async function dispatch(body, command_id, input_video_capture_ntp_ms, tap, place) {
     if (stopped) return {interrupted:true};
-    const source = {command_id, input_video_capture_ntp_ms, ...place};
+    const drag = gripped(place?.half);
+    // It leaves its half, or has to do with both. From now on it has the whole screen.
+    if (drag && place?.half === undefined) drag.half = undefined;
+    const source = {command_id, input_video_capture_ntp_ms, grip:drag, ...place};
     const pointer = place?.placed ? {x:place.x, y:place.y} : cursor;
     // Relative sleep never changes the active picture or extends the hold
     // watchdog. Stop, steering and window changes abort the wait immediately.
     if (checks && (body.type === 'computer.sleep' || body.type === 'computer.wait')) {
       const ms = phonePause(body, monotonic);
       if (drag && ms >= timing.input.skydiveHoldMs) throw new InvalidCommand('Invalid sleep duration');
-      if (ms && !await pause(ms)) return {interrupted:true};
+      if (ms && !await pause(ms, source.half)) return {interrupted:true};
       return tap && !tap.paused && tap.stamp === input_video_capture_ntp_ms && ms <= timing.input.doubleTapLimitMs
         ? {tap:{...tap, paused:true}} : {};
     }
@@ -498,7 +550,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const age = Date.now() - tap.at;
       if (age < 0 || age > timing.input.doubleTapLimitMs) return {interrupted:true};
       const remaining = timing.input.doubleTapGapMs - age;
-      if (remaining > 0 && !await pause(remaining)) return {interrupted:true};
+      if (remaining > 0 && !await pause(remaining, source.half)) return {interrupted:true};
       const elapsed = Date.now() - tap.at;
       if (elapsed < 0 || elapsed > timing.input.doubleTapLimitMs || tap.revision !== events.revision ||
           (!checks && tap.picture.input_window !== frame.input_window) || tap.origin.x !== pointer?.x || tap.origin.y !== pointer?.y || stopped)
@@ -556,10 +608,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         throw new InvalidCommand('Invalid drag start');
       // Begin the one gesture budget before DOWN crosses the device
       // boundary. Moves, fresh frames and sleeps cannot extend it.
-      const timer = setTimeout(() => events.interrupt(), timing.input.skydiveHoldMs);
-      drag = {gesture_id:command_id, input_window:frame.input_window, stamp:input_video_capture_ntp_ms,
-        timer};
-      return execute(source, undefined, 'down');
+      const grip = grab({gesture_id:command_id, input_window:frame.input_window, stamp:input_video_capture_ntp_ms});
+      return execute({...source, grip}, undefined, 'down');
     }
     if (body.type === 'computer.release') {
       if (!drag || !cursor) return {interrupted:true};
@@ -569,7 +619,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // rejects an expired touch, but a delayed receipt cannot undo UP.
       clearTimeout(drag.timer);
       const result = await execute(source, undefined, 'up');
-      endDrag();
+      letGo(drag);
       return result;
     }
     if (drag && body.type !== 'computer.move') throw new InvalidCommand('Expected drag motion or release');
@@ -646,17 +696,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     edit = undefined;
     // Home keeps the pointer visible between voice turns. Retain only its
     // settled position. A new input window still resets it before use.
-    if (checks ? drag : !cleanVoiceStop || !showCursor || acting.size || drag || !Number.isSafeInteger(frame?.input_window))
+    if (checks ? grips.size : !cleanVoiceStop || !showCursor || acting.size || grips.size || !Number.isSafeInteger(frame?.input_window))
       cursor = pressed = undefined;
-    if (drag) {
-      const {gesture_id, input_window} = drag;
-      endDrag();
+    if (grips.size) {
       inputEpoch++;
       if (!checks) pictures.clear();
-      // Cancellation never needs a fresh target. The stream and gesture
-      // ids prevent a late cancel from lifting a subsequent touch.
-      if (!stopped) void rpc('drag', {stream_id, gesture_id, input_window, phase:'cancel'})
-        .catch(error => { if (!stopped) { onFailure?.(error); void stop().catch(() => {}); } });
+      grips.forEach(giveUp);
     }
   }, liveVoice ? () => {
     if (checks) return;
@@ -664,9 +709,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
+  } : undefined, () => grips.size ? 'held' : modifiers.length ? 'editing' : undefined, checks, {
     note,
     plan,
+    missed:() => { grips.forEach(giveUp); },
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
     mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),
