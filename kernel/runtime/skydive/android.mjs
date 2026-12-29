@@ -94,6 +94,10 @@ export const turnsNote = '[phone] You are working in one half after the other. B
 
 /** Steps that do something to an app. */
 const ACTS = new Set(['computer.click', 'computer.double_click', 'computer.scroll', 'computer.drag', 'computer.text', 'computer.press', 'computer.hotkey']);
+const TYPES = new Set(['computer.text', 'computer.press', 'computer.hotkey']);
+const PAUSES = new Set(['computer.sleep', 'computer.wait']);
+/** Keys that leave the app, or carry something from one app to the other. */
+const SHARED = new Set(['back', 'launcher', 'recents', 'notifications', 'quick_settings', 'spotlight', 'address', 'ctrl+c', 'ctrl+x', 'ctrl+v']);
 
 export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note, remark) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
@@ -103,7 +107,11 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const acting = new Set(), sleeping = new Map(); // One for each half of a split screen.
   // The fingers that are down, with the half that each belongs to. Without one it has the whole screen.
   const grips = new Set();
-  let edit, modifierTimer, modifiers = [];
+  let modifierTimer, modifiers = [];
+  // What was selected in a field, until something else happens there. Each half has its own.
+  const edits = new Map();
+  /** The half of the field that keys go to. */
+  const fieldOf = ({placed, key}) => (placed ? key : pressed)?.half;
   let liveVoice = false, ink = false;
   // The phone can compare a command with the picture it was based on. Then a
   // batch can go on after its own input, and the phone refuses what no longer fits.
@@ -150,12 +158,14 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   /** Moves, fresh frames and sleeps cannot make it longer. */
   function grab(grip) {
     grip.timer = setTimeout(() => drop(grip.half), timing.input.skydiveHoldMs);
+    Object.assign(grip, Promise.withResolvers());
     grips.add(grip);
     return grip;
   }
   function letGo(grip) {
     clearTimeout(grip.timer);
     grips.delete(grip);
+    grip.resolve();
   }
   /** Take a finger away without dropping what it holds. */
   function giveUp(grip) {
@@ -272,6 +282,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, half, placed, key, grip, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
     active();
     if (acting.has(half)) throw Error('A command is already pending');
+    const edit = edits.get(fieldOf({placed, key}));
     const picture = capture === undefined ? frame : tapPicture ?? pictures.get(capture) ??
       (edit?.stamp === capture ? edit.picture : undefined);
     if (!picture || (capture === undefined && picture.frame_id !== frame_id)) throw Error('Stale picture');
@@ -366,10 +377,19 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const beside = ({type, text}) => type === 'computer.label' ? typeof text === 'string' && !phoneWords(text).question
     : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait'].includes(type);
   const grabs = ({type, button}) => type === 'computer.drag' || type === 'computer.hold' && button != null;
+  /** Never part of a drag. */
+  const apart = ({type, button}) => type === 'computer.confirm' || type === 'computer.hold' && button == null;
+  const presses = command => Boolean(command) && (['computer.click','computer.double_click'].includes(command.type) || grabs(command));
+  /** Whether this is only for the field that has the keys. */
+  function typed(command) {
+    if (command.type === 'computer.text') return true;
+    try { const {key} = phoneKey(command, []); return !SHARED.has(key); }
+    catch { return false; }
+  }
   function plan(ready, fresh, along) {
-    const {revision} = events, types = ready.map(({command}) => command?.type);
+    const {revision} = events, types = ready.map(({command}) => command?.type), same = ahead?.revision === revision;
     let at = fresh ? cursor : ahead?.at, key = fresh ? pressed : ahead?.key;
-    let hold = fresh || ahead?.revision !== revision ? holding() : ahead.hold;
+    let hold = fresh || !same ? holding() : ahead.hold;
     const places = ready.map(({command, stamp}) => {
       if (!command) return {side:-1};
       const {type, x, y} = command;
@@ -377,33 +397,59 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         if (type === 'computer.move') at = {x:axis(x, at?.x), y:axis(y, at?.y)};
         else if (type === 'computer.click' && (x != null || y != null)) at = {x:x?.absolute ?? x, y:y?.absolute ?? y};
       } catch { return {side:-1}; } // It is refused when its turn comes.
-      if (['computer.click','computer.double_click'].includes(type) || grabs(command)) key = at;
       // A pause depends on no picture, and need not name one.
-      const picture = pictures.get(stamp) ?? (['computer.sleep','computer.wait'].includes(type) ? frame : undefined);
-      const side = at && picture?.panes?.findIndex(([l, t, r, b]) => at.x >= l && at.x < r && at.y >= t && at.y < b);
-      return {place:at && {...at, key, placed:true}, side:side ?? -1};
+      const picture = pictures.get(stamp) ?? (PAUSES.has(type) ? frame : undefined);
+      const side = (at && picture?.panes?.findIndex(([l, t, r, b]) => at.x >= l && at.x < r && at.y >= t && at.y < b)) ?? -1;
+      if (presses(command)) key = at && {...at, half:side < 0 ? undefined : side};
+      return {place:at && {...at, key, placed:true}, side};
     });
     const until = i => { const up = types.indexOf('computer.release', i); return up < 0 ? types.length : up; };
     const steps = ready.map(({command}, i) => {
-      const {side, place} = places[i], type = types[i];
+      const {side, place} = places[i], type = types[i], held = hold !== undefined;
       if (!command) return {};
       // What is held belongs to its half as long as it stays there. Once out of it, it has the whole screen until its
       // release. While that has not come it may still get out, and what the other half had to do before must be done by then.
+      // Nor may anything that needs both halves come before the release: the other half could be waiting for that.
       if (type === 'computer.hold' && !grabs(command)) hold = -1;
-      else if (grabs(command)) hold = places.slice(i, until(i)).every(place => place.side === side) ? side : -1;
+      else if (grabs(command)) hold = ready.slice(i, until(i)).every(({command:next}, n) => places[i + n].side === side && (!n || next && !apart(next))) ? side : -1;
       else if (hold !== undefined && hold !== side) hold = -1;
-      const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) ? hold ?? side : -1;
+      // Whatever comes while a finger is held has to do with that finger, even if only to be refused.
+      const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) || hold >= 0 && !apart(command) ? hold ?? side : -1;
       if (type === 'computer.release') hold = undefined;
-      return {half:half < 0 ? undefined : half, place, after:grabs(command) && until(i) === types.length};
+      const keys = TYPES.has(type);
+      return {half:half < 0 ? undefined : half, place, held, keys, alone:keys && !held && typed(command), after:grabs(command) && until(i) === types.length};
     });
-    // Text goes to the field that was touched last. Nothing may be touched between the two.
-    types.forEach((type, i) => {
-      if (!['computer.text','computer.press','computer.hotkey'].includes(type)) return;
-      const touch = ready.findLastIndex(({command}, n) => n < i && command && (['computer.click','computer.double_click'].includes(command.type) || grabs(command)));
-      if (touch >= 0) for (const step of steps.slice(touch, grabs(ready[touch].command) ? until(touch) + 1 : touch + 1)) step.half = undefined;
+    // Text goes to the field that was pressed last, and so it belongs to that half. When a key on the way needs both
+    // halves, the press does too: nothing may be touched between the two.
+    let field = same && key ? ahead.field : undefined;
+    for (let from = -1; from < steps.length;) {
+      const next = steps.findIndex((_, i) => i > from && presses(ready[i].command)), end = next < 0 ? steps.length : next;
+      const run = steps.slice(from + 1, end), way = run.slice(0, run.findLastIndex(step => step.keys) + 1);
+      if (from >= 0) field = steps[from].half;
+      if (field !== undefined && way.every(step => step.keys ? step.alone : step.half !== undefined)) {
+        for (const step of way) if (step.keys) step.half = field;
+      } else if (way.length && from >= 0) {
+        for (const step of steps.slice(from, grabs(ready[from].command) ? until(from) + 1 : from + 1)) step.half = undefined;
+      }
+      if (steps.slice(Math.max(from, 0), end).some(step => step.half === undefined)) field = undefined;
+      from = end;
+    }
+    // An act is what a half does at a stretch: a touch, two clicks that make a double click, or a press and the text that
+    // goes there. Text that comes in the next message goes on with it if it can. A step that needs both halves is part of
+    // none: it waits for the other half, which may be waiting for the end of this.
+    const acts = [...ahead?.acts ?? []], clicked = [];
+    steps.forEach((step, i) => {
+      const {half, held, keys} = step, {command} = ready[i], click = types[i] === 'computer.click';
+      if (half === undefined) { acts.length = clicked.length = 0; return; }
+      if (held) return;
+      const last = acts[half];
+      if (keys ? last?.left && (last.types || !last.begun) : click && clicked[half]) step.act = last;
+      else if (keys || presses(command) || types[i] === 'computer.scroll') step.act = acts[half] = {half, left:0, types:false, ...Promise.withResolvers()};
+      if (step.act) { step.act.left++; step.act.types ||= keys; }
+      if (!(PAUSES.has(types[i]) && command.ms <= timing.input.doubleTapLimitMs)) clicked[half] = click;
     });
     if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
-    const mine = ahead = {at, key, hold, revision};
+    const mine = ahead = {at, key, hold, field, acts, revision};
     return along || steps.some(step => step.half !== undefined) ? {steps, arrive:() => { if (revision === events.revision && mine.at) { cursor = mine.at; pressed = mine.key; } }} : undefined;
   }
   /** Words on their way to the user. */
@@ -454,21 +500,24 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (keyboard?.text !== undefined || (type === 'computer.text' && !drag)) {
       const text = keyboard?.text ?? body.text;
       if (typeof text !== 'string' || !text.length || text.length > 8192) throw new InvalidCommand('Invalid text');
+      const field = fieldOf(source);
       try { return await execute(source, text); }
-      finally { edit = undefined; }
+      finally { edits.delete(field); }
     }
     if (keyboard?.key) {
-      const {key} = keyboard;
+      const {key} = keyboard, field = fieldOf(source), {replacement:before} = edits.get(field) ?? {};
       const deleting = key === 'backspace' || key === 'delete';
-      if (edit?.replacement === 'deleted' && deleting) return {noop:true};
+      if (before === 'deleted' && deleting) return {noop:true};
       const result = await execute({...source, command:'key ' + key});
       if (!result.interrupted && !result.invalid) {
-        const replacement = key === 'ctrl+a' ? 'selected' : deleting && edit?.replacement ? 'deleted' : undefined;
-        edit = replacement && {replacement};
+        const replacement = key === 'ctrl+a' ? 'selected' : deleting && before ? 'deleted' : undefined;
+        if (half === undefined) edits.clear();
+        edits.set(field, replacement && {replacement});
       }
       return result;
     }
-    edit = undefined;
+    if (half === undefined) edits.clear();
+    else edits.delete(half);
     if (type === 'computer.drag' || (type === 'computer.hold' && body.button)) {
       if (!pointer || drag || (body.button ?? 'left') !== 'left') throw new InvalidCommand('Invalid drag start');
       const grip = grab({gesture_id:source.command_id, input_window:pictures.get(stamp).input_window, stamp, half});
@@ -516,8 +565,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   async function dispatch(body, command_id, input_video_capture_ntp_ms, tap, place) {
     if (stopped) return {interrupted:true};
     const drag = gripped(place?.half);
-    // It leaves its half, or has to do with both. From now on it has the whole screen.
-    if (drag && place?.half === undefined) drag.half = undefined;
+    // It leaves its half. From now on it has the whole screen.
+    if (drag && place?.half === undefined && ['computer.move', 'computer.release'].includes(body.type)) drag.half = undefined;
     const source = {command_id, input_video_capture_ntp_ms, grip:drag, ...place};
     const pointer = place?.placed ? {x:place.x, y:place.y} : cursor;
     // Relative sleep never changes the active picture or extends the hold
@@ -566,8 +615,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     // batches. Never reuse it for a different gesture or a second insertion.
     const keyboard = drag ? undefined : editorKey(body, modifiers);
     const key = keyboard?.key;
-    if (!keyboard && body.type !== 'computer.text') edit = undefined;
-    if (edit?.finished && body.type !== 'computer.release') edit = undefined;
+    if (!keyboard && body.type !== 'computer.text' || edits.get(undefined)?.finished && body.type !== 'computer.release') edits.clear();
+    const edit = edits.get(undefined);
     if (!pictures.has(input_video_capture_ntp_ms) && edit?.stamp !== input_video_capture_ntp_ms) {
       events.interrupt();
       return {interrupted:true};
@@ -597,7 +646,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         // Clipboard and history actions can replace the whole editor.
         // Keep only the release of an outstanding modifier on that frame.
         const finished = ['ctrl+c','ctrl+x','ctrl+v','ctrl+z','ctrl+shift+z'].includes(key);
-        edit = {stamp:input_video_capture_ntp_ms, picture, replacement, finished};
+        edits.set(undefined, {stamp:input_video_capture_ntp_ms, picture, replacement, finished});
       }
       return result;
     }
@@ -649,7 +698,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       if (typeof body.text !== 'string' || !body.text.length || body.text.length > 8192)
         throw new InvalidCommand('Invalid text');
       try { return await execute(source, body.text); }
-      finally { edit = undefined; }
+      finally { edits.clear(); }
     }
     const decoded = desktopCommand(body, cursor, frame);
     if (decoded.noop) return decoded;
@@ -693,7 +742,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     }
     releaseModifiers();
     wake();
-    edit = undefined;
+    edits.clear();
     // Home keeps the pointer visible between voice turns. Retain only its
     // settled position. A new input window still resets it before use.
     if (checks ? grips.size : !cleanVoiceStop || !showCursor || acting.size || grips.size || !Number.isSafeInteger(frame?.input_window))
@@ -713,6 +762,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     note,
     plan,
     missed:() => { grips.forEach(giveUp); },
+    lifted:half => gripped(half)?.promise,
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
     mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),

@@ -141,7 +141,8 @@ export function desktopCommand(command, cursor, frame) {
 
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
 // note(what) for the log, withdraw() for an open question to the user, mayHangUp(), and for the halves of a split screen
-// plan(ready, fresh, along): which steps can go on beside others, and missed(): one that needs both of them was left out.
+// plan(ready, fresh, along): which steps can go on beside others and which belong together, missed(): one that needs both
+// halves was left out, and lifted(half): when the finger that is held there has gone.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = false, revision = 0;
   let tail, waiting = 0;
@@ -299,9 +300,30 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     return kind;
   }
   // The halves of a split screen are two places to work. A step in one half waits only for the steps before it
-  // there. A step that needs the whole phone, like typing, waits for both halves, and both wait for it.
+  // there. A step that needs the whole phone, like a search for an app, waits for both halves, and both wait for it.
   const halves = [{revision:0}, {revision:0}];
   let spreading = 0;
+  // Every touch takes the keys to its half. So while one half has pressed a field and still types there, the other one
+  // touches nothing new. It may move its pointer, wait and speak.
+  let typing;
+  async function begin(act) {
+    const other = halves[1 - act.half];
+    while (typing) await typing.promise;
+    act.begun = true;
+    if (act.types) {
+      typing = act;
+      while (other.act) await other.act.promise;
+      await manners.lifted?.(1 - act.half);
+    }
+    halves[act.half].act = act;
+  }
+  /** One step of it less to come. */
+  function settle(act) {
+    if (--act.left) return;
+    if (typing === act) typing = undefined;
+    if (halves[act.half].act === act) halves[act.half].act = undefined;
+    act.resolve();
+  }
   // Two halves finish in their own time. Answers still leave in the order the steps came.
   const outbox = [];
   function answer(slot, send) {
@@ -319,7 +341,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     spreading++;
     waiting += ready.length;
     const jobs = ready.map(({id, command, stamp, senseless, again}, i) => {
-      const {half, place, after} = plan.steps[i];
+      const {half, place, after, act} = plan.steps[i];
       if (again) {
         const before = completed.get(id);
         if (before) report(before, false);
@@ -329,13 +351,15 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       const before = (after ? halves : own).map(h => h.end), known = own.map(h => h.revision);
       const slot = {};
       outbox.push(slot);
+      const fresh = () => started === revision && own.every((h, n) => h.revision === known[n]);
       const job = (async () => {
         await Promise.all(before);
+        if (act && !act.begun && fresh()) await begin(act);
         let status = 'skipped', code = 'stale_context';
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         if (senseless) { interrupt(); status = 'failed'; code = undefined; }
         else if (command?.type === 'computer.confirm.cancel') status = 'succeeded';
-        else if (command && started === revision && own.every((h, n) => h.revision === known[n])) {
+        else if (command && fresh()) {
           // The second of two quick clicks needs both halves when text comes after it.
           const tap = own.map(h => h.tap).find(tap => tap && (own.length === 1 || tap.origin?.x === place?.x && tap.origin?.y === place?.y));
           for (const h of own) h.tap = undefined;
@@ -347,7 +371,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
         completed.set(id, result);
         answer(slot, () => report(result, false));
-      })();
+      })().finally(() => { if (act) settle(act); });
       for (const h of own) h.end = job;
       return job;
     });
