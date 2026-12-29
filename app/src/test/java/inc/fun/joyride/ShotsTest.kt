@@ -48,6 +48,18 @@ class ShotsTest {
         assertEquals(listOf(14L, 15L, 16L), (1L..16L).filter { s[it] != null })
     }
 
+    @Test fun whatLiesAroundAPointerTellsWhetherThePlaceIsTheSame() {
+        // It waits for its turn on the place, and leaves two columns of it in sight.
+        val pointer = intArrayOf(8, 40, 60, 62)
+        val before = grid(list(0))
+        val s = shots(0L to before, 1000L to grid(list(0), pointer))
+        assertEquals(Spot.UNKNOWN, s.compare(s[0]!!, 12, 50, 3))
+        assertFalse(s.stirred(before, 12, 50, 6))
+        Shot(1100, 1, grid(list(6), pointer)).let { s.captured(it) }
+        assertTrue("the list has moved on", s.stirred(before, 12, 50, 6))
+        assertTrue("nothing to compare with", s.stirred(null, 12, 50, 6))
+    }
+
     @Test fun aRowThatScrolledAwayUnderItsEmptyPartIsNoticed() {
         val s = shots(0L to grid(list(0)), 1000L to grid(list(6)))
         // The middle of the row is blank in both pictures. Its label is not.

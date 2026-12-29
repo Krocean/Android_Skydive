@@ -617,8 +617,8 @@ class SkydiveForeground : android.app.Service() {
 
     /** The last scroll of each half. */
     private val rolling = arrayOfNulls<SkydiveGesture.Coming>(2)
-    /** What the place looked like when one step came to it, and what has announced a scroll. */
-    private class Glance { var spot: Spot? = null; var coming: SkydiveGesture.Coming? = null }
+    /** What the place looked like when one step came to it, in which picture, and what has announced a scroll. */
+    private class Glance { var spot: Spot? = null; var grid: Grid? = null; var coming: SkydiveGesture.Coming? = null }
 
     private suspend fun perform(method: String, p: JSONObject, glance: Glance): Reply {
         if (w == 0) return Reply.STALE
@@ -684,7 +684,7 @@ class SkydiveForeground : android.app.Service() {
                         mine(seen, at!!)?.let { return it }
                         val front = ((if (bar) scene else front(seen, at)) ?: return away()).target
                         val side = seen.target.side(at.x, at.y)
-                        val fits = fits(seen, shot, front, side, at, glance.spot)
+                        val fits = fits(seen, shot, front, side, at, glance)
                         // A drag that stays in one half leaves the other free. One that is for Android has the whole screen.
                         input(at, side = side) { hand.down(id, if (p.optBoolean("half") && !bar) side else -1, side, at.x, at.y, ground(at, side),
                             { bar || fits.still() }) { bar || fits.ask() } }
@@ -720,7 +720,7 @@ class SkydiveForeground : android.app.Service() {
                 val split = front.panes.getOrNull(side)
                 // Both halves have moved, and the place is in the other one now.
                 if (front.panes.isNotEmpty() && seen.target.panes.isNotEmpty() && seen.target.side(at.x, at.y) != side) return Reply.STALE
-                val fits = fits(seen, shot, front, side, at, glance.spot, again)
+                val fits = fits(seen, shot, front, side, at, glance, again)
                 val app = if (plain(split)) owner(split) else null
                 val found = if (app != null) null else if (ahead != null && (first != null) == (split != null)) ahead.await() else place(split != null)
                 val item = found?.item?.takeIf { node -> front.panes.withIndex().none { (i, pane) -> i != side && pane.id == node.windowId } }
@@ -956,17 +956,19 @@ class SkydiveForeground : android.app.Service() {
 
     /** @param front what was in front when it was decided. @param looked how the place looked then
      * @param again it is the second of two quick ones, and the first may have changed the look */
-    private fun fits(seen: Scene, shot: Shot?, front: SkydiveWindows.Target, side: Int, at: PointF, looked: Spot?, again: Boolean = false): Fit {
+    private fun fits(seen: Scene, shot: Shot?, front: SkydiveWindows.Target, side: Int, at: PointF, looked: Glance, again: Boolean = false): Fit {
         // When this is asked, the press that is about to come has been noted already.
         val lit = lit(at)
         val scale = cells()
         val since = now()
         val split = front.panes.getOrNull(side) != null
+        // It has waited for the other half, and its own pointer lies on the place by now. What lies around it tells.
+        fun same() = looked.spot == Spot.SAME && !shots.stirred(looked.grid, (at.x * scale).toInt(), (at.y * scale).toInt(), 2 * around(scale), (half(lately, at) ?: whole).part)
         val still = {
             seen.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) &&
                 // The second one is no longer quick when it had to wait for the other half.
                 if (again && (!split || now() - since < AGAIN_MS)) twice(seen, shot, at, scale) == null
-                else like(shot, at, lit, scale).let { it == looked || if (split) it == Spot.SAME else it != Spot.CHANGED }
+                else like(shot, at, lit, scale).let { it == looked.spot || if (split) it == Spot.SAME || it == Spot.UNKNOWN && same() else it != Spot.CHANGED }
         }
         return Fit({ (front.panes.isEmpty() || withContext(hands) { ax.reaches(front, side, at.x.toInt(), at.y.toInt(), seen.target.keyboard != null) }) &&
             (again || peer?.caughtUp() != false) && still() }, still)
@@ -1109,14 +1111,15 @@ class SkydiveForeground : android.app.Service() {
         if (mine) check(seen, at)
         val here = front(seen, at) ?: return away()
         if (!same(seen.target, here.target, at)) return Reply.STALE
-        var spot = like(shot, at)
+        fun glimpse(): Spot { glance.grid = shots.latest?.grid; return like(shot, at) }
+        var spot = glimpse()
         // What has changed may have changed back by now.
-        if (!again || spot != Spot.SAME) { if (peer?.caughtUp() == false) return Reply.STALE; spot = like(shot, at) }
+        if (!again || spot != Spot.SAME) { if (peer?.caughtUp() == false) return Reply.STALE; spot = glimpse() }
         // The focus going to the other half of a split screen changes nothing here.
         val strict = mine || here.id != seen.id && (area === whole || here.target.pane(at.x, at.y) != seen.target.pane(at.x, at.y))
         // Joyride's own cursor is on its way out of the picture.
         val end = now() + 300
-        while (strict && shot != null && spot == Spot.UNKNOWN && now() < end) { delay(20); spot = like(shot, at) }
+        while (strict && shot != null && spot == Spot.UNKNOWN && now() < end) { delay(20); spot = glimpse() }
         glance.spot = spot
         if (seen.chain != chain) return Reply.STALE
         return when (spot) {

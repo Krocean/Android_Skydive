@@ -327,8 +327,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     /** @param held the pointer that put down the finger which is moving. It keeps it, wherever it goes.
+     * @param stays something is about to be pressed there, so it does not give way to words.
      * @return the pointer that went there */
-    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: SkydivePointer? = null): SkydivePointer {
+    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: SkydivePointer? = null, stays: Boolean = press || held != null): SkydivePointer {
         ink.letGo()
         field = null
         val at = PointF(x, y)
@@ -336,7 +337,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         about = at
         one.point(x, y, press, travelMs)
         if (banner.reading && seat?.intersects(one.reach(at)) == true) giveWay()
-        if (!press && held == null) aside(one)
+        if (!stays) aside(one)
         return one
     }
 

@@ -272,6 +272,16 @@ internal class Shots(private val limit: Int = 300) {
         return if (moving(shot.at, then) && moving(latest!!.at, now)) Spot.MOVING else Spot.CHANGED
     }
 
+    /** Whether anything has changed around a place, as far as it can be seen. Joyride's own cursor may lie on most of it by now. */
+    fun stirred(before: Grid?, column: Int, row: Int, radius: Int, part: Part = whole): Boolean {
+        val now = latest?.grid
+        if (before == null || now == null) return true
+        val (l, t, r, b) = part.box(now)
+        val spread = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
+        now.changed(before, maxOf(l + EDGE, column - radius), maxOf(t, row - radius), minOf(r - EDGE, column + radius + 1), minOf(b, row + radius + 1), spread)
+        return spread[4] >= FEW
+    }
+
     /** Between two quick taps on one place only a highlight may appear there, not something new. */
     fun lit(shot: Shot, column: Int, row: Int, radius: Int): Boolean {
         val now = latest?.grid ?: return true

@@ -158,17 +158,18 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     /** @param on for how long its window needs the focus, on an app and on a page.
      * @param whole Android gets it in one piece. The other finger can only join before or after it.
      * @param after what must happen before anybody else touches.
-     * @param sure called once when it is about to go down.
+     * @param sure called once when it only waits for its turn.
+     * @param lands called when it goes down.
      * @param then done as soon as it waits for its turn
      * @param still see [tap]
      * @param fits whether the place is still the right one. Asked when it can soon go down, and again if that takes longer. */
     private suspend fun touch(lane: Int, side: Int, x: Float, y: Float, legs: List<Leg>, on: Pair<Long, Long>, ground: Ground, whole: Boolean,
-        twice: Boolean = false, after: (suspend () -> Unit)? = null, sure: () -> Unit = {}, then: Fingers.() -> Unit = {}, still: () -> Boolean = { true },
+        twice: Boolean = false, after: (suspend () -> Unit)? = null, sure: () -> Unit = {}, lands: () -> Unit = {}, then: Fingers.() -> Unit = {}, still: () -> Boolean = { true },
         fits: suspend () -> Boolean): Reply = coroutineScope {
         val over = CompletableDeferred<Reply>()
         lateinit var finger: Finger
         finger = Finger(lane, x.toInt(), y.toInt(), legs, binds(on, ground.page), side, whole, twice, keeps = after != null, out = out(side, x, y), over = { over.complete(it) },
-            ask = asks({ finger }, sure, fits), still = still, wonder = wonders({ finger }, on, ground))
+            ask = asks({ finger }, sure, fits), still = shows(still, lands), wonder = wonders({ finger }, on, ground))
         try {
             act { add(finger); then() }
             over.await().also { if (it == Reply.DONE) after?.invoke() }
@@ -212,6 +213,10 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         } finally { turned() }
     }
 
+    /** A press may have to wait for the other half. Its pointer goes there at once, but nothing rings before it presses: the
+     * ring lies around the place, and then nobody could tell whether that still looks as it did. */
+    private fun shows(still: () -> Boolean, lands: () -> Unit) = { still().also { if (it) main.post(lands) } }
+
     private fun CoroutineScope.asks(finger: () -> Finger, sure: () -> Unit, fits: suspend () -> Boolean): () -> Unit {
         var told = false
         return { launch {
@@ -231,7 +236,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val leg = Leg(x.toInt(), y.toInt(), if (long) maxOf(ViewConfiguration.getLongPressTimeout() + 200L, LONG_MS) else TAP_MS)
         val lane = if (alone) -1 else lane(side, long)
         val on = if (long) holding else Fingers.HELD to Fingers.PAGE_MS
-        return touch(lane, side, x, y, listOf(leg), on, ground, !long, twice, after, { overlay.point(x, y, true) }, still = still, fits = fits)
+        return touch(lane, side, x, y, listOf(leg), on, ground, !long, twice, after, { overlay.point(x, y, false, stays = true) }, { overlay.point(x, y, true) },
+            still = still, fits = fits)
     }
     /** Once a view has made a long press of it, it no longer matters where the focus is. */
     private val holding get() = ViewConfiguration.getLongPressTimeout() + 80L to Fingers.HELD
@@ -316,7 +322,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val touch = Held(side, x, y)
         touch.finger = Finger(if (edge(x, y)) -1 else lane(side, true), x.toInt(), y.toInt(), emptyList(), binds(holding, ground.page), half, open = true, out = out(half, x, y),
             landed = { touch.since = SystemClock.uptimeMillis(); touch.landed.complete(Reply.DONE) }, over = { touch.landed.complete(it); touch.over.complete(it) },
-            ask = asks({ touch.finger }, { touch.pointer = overlay.point(x, y, true).also { it.held = true } }, fits), still = still,
+            ask = asks({ touch.finger }, { touch.pointer = overlay.point(x, y, false, stays = true).also { it.held = true } }, fits),
+            still = shows(still) { if (held[id] === touch) overlay.point(touch.x, touch.y, true, held = touch.pointer) },
             wonder = wonders({ touch.finger }, holding, ground))
         touch.expiry = Runnable { cancel(id) }
         held[id] = touch
