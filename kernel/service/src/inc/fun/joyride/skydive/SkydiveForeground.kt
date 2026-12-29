@@ -191,8 +191,8 @@ class SkydiveForeground : android.app.Service() {
                 override fun mute(value: Boolean) = setMicrophoneMuted(value)
                 override fun stop() = end()
             })
-            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs")) { interruptInput() }
-                .also { controls!!.felt = it::felt; controls!!.lingers = true }
+            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), { divided }) { interruptInput() }
+                .also { controls!!.met = it::met; controls!!.felt = it::felt; controls!!.heard = it::heard; controls!!.lingers = true }
             controls!!.finder.opens(scope, places)
             controls!!.sight = { shots.latest?.grid }
             MainActivity.update(getString(R.string.connecting))

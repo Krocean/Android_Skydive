@@ -144,7 +144,7 @@ internal object AppNames {
 
 /** The model opens apps the way it does on a desktop: the search shortcut, a name, Return. Sent together they
  * open the app and nothing else is seen. The list only appears when the model stops to look at it. */
-internal class SkydiveFinder(private val context: Context, private val touched: () -> Unit,
+internal class SkydiveFinder(private val context: Context, private val touched: (at: Long) -> Unit,
     private val restyle: (String) -> Boolean = { false }, private val shown: (View?) -> Unit) {
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).roundToInt()
     @Volatile private var apps: List<AppNames.App> = emptyList()
@@ -171,7 +171,7 @@ internal class SkydiveFinder(private val context: Context, private val touched: 
         val view = panel ?: object : LinearLayout(context) {
             // A real finger stops the model, here as anywhere. Injected touches carry no device.
             override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-                if (event.deviceId > 0 && event.actionMasked == android.view.MotionEvent.ACTION_DOWN) touched()
+                if (event.deviceId > 0 && event.actionMasked == android.view.MotionEvent.ACTION_DOWN) touched(event.eventTime)
                 return super.dispatchTouchEvent(event)
             }
         }.apply {

@@ -9,10 +9,11 @@ import kotlin.math.hypot
 import kotlin.math.sqrt
 
 /** Brings what [Fingers] plans to Android, slice by slice. One thread only: Android builds gestures in a place they share.
- * @param send gives Android a gesture. The answer comes later, unless it is false: then there will be none.
+ * @param send gives Android a gesture. The answer comes later, with the time when it reached the app. If this is false there will
+ * be none.
  * @param now the time in milliseconds, on the clock that touches have.
  * @param wake calls [go] at a time. A later call replaces the one before. */
-internal class Strokes(private val fingers: Fingers, private val send: (GestureDescription, (Boolean) -> Unit) -> Boolean,
+internal class Strokes(private val fingers: Fingers, private val send: (GestureDescription, (ok: Boolean, at: Long) -> Unit) -> Boolean,
     private val now: () -> Long, private val wake: (Long) -> Unit) {
 
     /** Send what is due. To be called after every change. */
@@ -21,7 +22,7 @@ internal class Strokes(private val fingers: Fingers, private val send: (GestureD
             val slice = fingers.next(now()) ?: break
             // Android throws for a place outside the screen, and nobody would catch that on this thread.
             val gesture = runCatching { gesture(slice) }.getOrNull()
-            if (gesture != null && send(gesture) { ok -> fingers.report(slice, ok, now()); go() }) continue
+            if (gesture != null && send(gesture) { ok, at -> fingers.report(slice, ok, now(), at); go() }) continue
             fingers.report(slice, null, now())
             if (fingers.finished) break
         }

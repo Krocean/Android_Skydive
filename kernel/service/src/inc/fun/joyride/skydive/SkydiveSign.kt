@@ -36,7 +36,7 @@ internal interface SessionKeys {
  * hides no app. A tap ends the session, a long press turns the microphone off or on. It also puts the model's rare
  * questions to the user. Only a real finger or a screen reader can press any of it, never the model. */
 internal class SkydiveSign(private val ax: AccessibilityService, private val topInset: Int, private val keys: SessionKeys?,
-    private val touched: () -> Unit, private val moved: () -> Unit) : AutoCloseable {
+    private val touched: (at: Long) -> Unit, private val moved: () -> Unit) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private val density = ax.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
@@ -58,7 +58,7 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
     private abstract inner class Finger(context: Context, private val stops: Boolean = true) : FrameLayout(context) {
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
             if (event.deviceId <= 0) return true
-            if (stops && event.actionMasked == MotionEvent.ACTION_DOWN) touched()
+            if (stops && event.actionMasked == MotionEvent.ACTION_DOWN) touched(event.eventTime)
             return super.dispatchTouchEvent(event)
         }
     }

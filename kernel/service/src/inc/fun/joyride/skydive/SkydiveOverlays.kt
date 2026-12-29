@@ -39,8 +39,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private fun hand(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) other else pointer
     private val ink = SkydiveInk(ax) { x, y -> hand(x, y).let { it.trace(x, y); aside(it) } }
     // The watcher is below these two, and hears nothing of a finger on them.
-    private val sign = SkydiveSign(ax, topInset, keys, { felt(true); touched(false) }) { covered() }
-    val finder = SkydiveFinder(ax, { felt(true); touched(true) }, ::restyle) { view ->
+    private val sign = SkydiveSign(ax, topInset, keys, { at -> met(at); touched(false) }) { covered() }
+    val finder = SkydiveFinder(ax, { at -> met(at); touched(true) }, ::restyle) { view ->
         if (view != null) wm.addView(view, layout(minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(280)), WRAP_CONTENT,
             FLAG_NOT_TOUCH_MODAL).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -50,18 +50,29 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         sheet = view
     }
     private var sheet: View? = null
-    /** Told about each finger of the user that lands anywhere, and about a service that touches the pixel in the corner. */
-    var felt: (user: Boolean) -> Unit = {}
+    /** Told about each finger of the user that lands anywhere, and when it did. */
+    var met: (at: Long) -> Unit = {}
+    /** Told about a finger of a service on the pixel in the corner. It has come down, or it is up again. */
+    var felt: (gone: Boolean) -> Unit = {}
+    /** Told about one that comes down anywhere else. */
+    var heard: () -> Unit = {}
     /** That pixel stays when the rest goes, until [unwatch]. */
     var lingers = false
-    // Android reports every finger that lands anywhere, without saying where. Injected touches carry no device.
+    // Android reports it when a finger lands anywhere below this, without saying where. It does not tell of a second one.
+    // Injected touches carry no device.
     private val watcher = View(ax).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setOnTouchListener { _, event ->
-            val user = event.deviceId > 0
-            if (event.actionMasked == MotionEvent.ACTION_DOWN || user && event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                felt(user)
-                if (user && !sign.answers(event.rawX, event.rawY)) touched(false)
+            val action = event.actionMasked
+            if (event.deviceId > 0) {
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_OUTSIDE) {
+                    met(event.eventTime)
+                    if (!sign.answers(event.rawX, event.rawY)) touched(false)
+                }
+            } else when (action) {
+                MotionEvent.ACTION_DOWN -> felt(false)
+                MotionEvent.ACTION_UP -> felt(true)
+                MotionEvent.ACTION_OUTSIDE -> heard()
             }
             true
         }

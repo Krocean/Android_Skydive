@@ -13,6 +13,7 @@ import android.view.inputmethod.EditorInfo
 import inc.`fun`.joyride.MainActivity
 import inc.`fun`.joyride.R
 import inc.`fun`.joyride.StartWidget
+import java.util.concurrent.Executor
 
 class SkydiveWindows : AccessibilityService() {
     companion object {
@@ -46,6 +47,19 @@ class SkydiveWindows : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onInterrupt() { SkydiveForeground.active?.end() }
+    /** When Android said what the main thread hears now. That thread may have been busy since. Null when this is no news of Android,
+     * and always on Android 13. */
+    var heardAt: Long? = null
+        private set
+    private val timed by lazy {
+        val main = super.getMainExecutor()
+        Executor { news ->
+            val at = android.os.SystemClock.uptimeMillis()
+            main.execute { heardAt = at; try { news.run() } finally { heardAt = null } }
+        }
+    }
+    // From Android 14 on, everything that a service is told goes this way.
+    override fun getMainExecutor(): Executor = timed
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) note(event)
         val active = SkydiveForeground.active ?: return

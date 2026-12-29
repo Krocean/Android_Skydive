@@ -3,6 +3,7 @@ package inc.`fun`.joyride.skydive
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** A straight piece of a finger's way, in whole pixels. One that leads nowhere is a rest. */
 internal class Leg(val x: Int, val y: Int, val ms: Long, /** Told whether the finger got there. */ val reached: (Boolean) -> Unit = {})
@@ -17,6 +18,7 @@ internal class Leg(val x: Int, val y: Int, val ms: Long, /** Told whether the fi
  * @param twice it goes down once more, [Fingers.GAP_MS] later.
  * @param open it stays down until somebody lifts it.
  * @param keeps nobody else goes down after it until it is taken.
+ * @param out a place outside of its window, where it presses nothing any more. Null when nobody can be down beside it.
  * @param ask whether its place is still the right one. It is called when the finger can soon go down, and
  * [Fingers.answer] says yes. Null when that does not matter.
  * @param still a last look right before it goes down. It takes next to no time.
@@ -25,10 +27,16 @@ internal class Leg(val x: Int, val y: Int, val ms: Long, /** Told whether the fi
  * @param over told once how it ended. */
 internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: List<Leg>, internal var binds: Long, val half: Int = lane,
     val whole: Boolean = false, val twice: Boolean = false, internal var open: Boolean = false, val keeps: Boolean = false,
-    val ask: (() -> Unit)? = null, val still: () -> Boolean = { true }, internal var wonder: (() -> Unit)? = null,
+    val out: Pair<Int, Int>? = null, val ask: (() -> Unit)? = null, val still: () -> Boolean = { true }, internal var wonder: (() -> Unit)? = null,
     val landed: () -> Unit = {}, val over: (Reply) -> Unit = {}) {
     internal val legs = ArrayDeque(legs)
     internal val silent = legs.isEmpty() && !open
+    /** Where it is meant to lift. */
+    internal val endX = legs.lastOrNull()?.x ?: startX
+    internal val endY = legs.lastOrNull()?.y ?: startY
+    /** What happens when it lifts before that: next to nothing to what goes up or down, but something that goes sideways could be
+     * thrown away, a button clicks, and what is held would be dropped. */
+    internal val harm = if (open) 3 else if (endX == startX && endY == startY) 2 else if (abs(endX - startX) > abs(endY - startY)) 1 else 0
     /** Where Android has it when everything that was sent is over. */
     internal var x = startX
     internal var y = startY
@@ -55,7 +63,9 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
     /** Somebody who came later has gone down before it. */
     internal var passed = false
     internal var taken = false
+    /** It was not alone then, and whether it was to lift all the same. */
     internal var backing = false
+    internal var lifts = false
     internal var done = false
     internal val left get() = if (open) Long.MAX_VALUE else legs.sumOf { it.ms } - gone
 }
@@ -83,21 +93,24 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
  * @param pace pixels in a millisecond for a finger that goes back to where it came from.
  * @param joinBy how long after the first finger another one may join it.
  * @param checks whether Android can be left with fingers that nobody lifts.
+ * @param keeps whether it is known to do so.
  * @param apart whether two that Android gets in one piece may not be down together. The last one would leave before Android
  * has reported the other one gone.
  * @param step how often Android looks where the fingers are.
  * @param lost told when somebody else took the fingers away, and whether two were at work. */
-internal class Fingers(private val slop: Int, private val pace: Float, private val joinBy: Long, private val checks: Boolean,
+internal class Fingers(private val slop: Int, private val pace: Float, private val joinBy: Long, private val checks: Boolean, keeps: Boolean,
     private val apart: Boolean, private val step: () -> Long, private val lost: (together: Boolean) -> Unit = {}) {
 
     /** Where a finger is at a time. */
     class Stop(val x: Int, val y: Int, val at: Long)
     /** What a finger does in a slice. The times count from its beginning.
      * @param stops what it comes by, each at its own pace. The last one is the end.
-     * @param lands it goes down here, or is still down from the slice before. */
+     * @param lands it goes down here, or is still down from the slice before.
+     * @param again for the second time. */
     class Piece(val finger: Finger, x: Int, y: Int, start: Long, stops: List<Stop>, val lands: Boolean, val lifts: Boolean,
-        internal val legs: List<Leg> = emptyList()) {
+        internal val legs: List<Leg> = emptyList(), internal val again: Boolean = false) {
         val way = listOf(Stop(x, y, start)) + stops
+        internal val id get() = finger.id + if (again) 1 else 0
         val start get() = way.first().at
         val end get() = way.last().at
         internal fun place(at: Long): Pair<Int, Int> {
@@ -110,8 +123,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** One gesture for Android.
      * @param ends it takes the last finger away. It goes on with one that Android has never seen, and Android answers
      * that by cancelling those it knows. It leaves the user's own finger alone.
-     * @param never the next one ends it before anything happens. */
-    class Slice(val pieces: List<Piece>, val ends: Boolean = false, internal val never: Boolean = false, internal val begin: Long = 0) {
+     * @param never the next one ends it before anything happens.
+     * @param leads the next one is sent at once. */
+    class Slice(val pieces: List<Piece>, val ends: Boolean = false, internal val never: Boolean = false, internal val leads: Boolean = false, internal var begin: Long = 0) {
         /** When Android is through with it, and when it should have said so. */
         internal var end = 0L
         internal var by = 0L
@@ -129,20 +143,37 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private val all get() = (down + sent.filter { !it.mends }.flatMap { it.fingers }).distinct()
     private var numbers = 0
     private var began = 0L
-    /** When Android is through with everything it was sent. */
+    /** When Android is through with everything it was sent. And how much later than that it is, as far as its reports tell. */
     private var tail = 0L
+    private var late = CALL_MS
     private var ending = false
     /** When a finger last went down in each half, and those that are up again and may still bind the focus. */
     private val came = longArrayOf(0, 0)
     private val gone = ArrayList<Finger>()
     /** Those who may move it without a finger, and have not done so yet. */
     private val turning = ArrayList<Finger>()
-    private val mender = Mender(checks)
+    private val mender = Mender(checks, always = keeps)
     /** When to put right what somebody else did, if no touch does it sooner. */
     private var heal = Long.MAX_VALUE
     private var tries = 0
+    /** How often it may still try at once, from when on, and when it may ask whether that has worked. */
+    private var quick = 0
+    private var pause = 0L
+    private var quiet = 0L
     /** When a finger of the user that came in is gone, as far as anybody can tell. */
     private var calm = 0L
+    /** When one of the user came down, if these may have met it. */
+    private var met = 0L
+    /** What was under way when it was all cut short, when that was, and the number of the finger that Android named then. Null is
+     * for nobody. They were all to be up at the end, and it named number 0. */
+    private var cut: Slice? = null
+    private var cutAt = 0L
+    private var named: Int? = null
+    /** Whether the pixel hears it when a finger comes down elsewhere, whether it has not heard of the last one, and when it
+     * should have. */
+    private var hears = false
+    private var unheard = false
+    private var deaf = Long.MAX_VALUE
 
     /** When to ask for the next slice again. A report of the last one may make it sooner. */
     var wake = Long.MAX_VALUE
@@ -201,10 +232,14 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Nobody touches anything after this. */
     fun finish() { takeAll(); last = true }
 
-    /** The user has touched the screen, or anything else that Android may have mixed up with these fingers. */
-    fun doubt(now: Long) { calm = now + CALM_MS; mender.ask() }
-    /** The pixel in the corner has felt a touch of a service. */
-    fun arrived() = mender.arrived()
+    /** The user has touched the screen, or anything else that Android may have mixed up with these fingers.
+     * @param at when that was. The news of it may be slow. */
+    fun doubt(now: Long, at: Long) { calm = now + CALM_MS; if (!idle || cut != null) met = at; mender.ask() }
+    /** The pixel in the corner has felt a finger of a service. @param gone it is up again. */
+    fun felt(gone: Boolean) = mender.felt(gone)
+    /** It has heard that one came down elsewhere. It does so for every finger that comes when nobody is down. Android reports touches as
+     * done even when it refuses them all, and what another service has left makes it do so. */
+    fun heard() { hears = true; unheard = false }
 
     /** What to send now, or null. */
     fun next(now: Long): Slice? {
@@ -213,6 +248,11 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             // Android can forget to report. Nothing it was sent can be trusted then.
             if (now >= it.by) lose(Reply.STALE, now) else wake = it.by
         }
+        if (now >= deaf) {
+            deaf = Long.MAX_VALUE
+            // Once only. Something else may be the matter.
+            if (unheard) { hears = false; mender.ask() }
+        } else wake = minOf(wake, deaf)
         if (ending) return null
         while (true) {
             val one = turn.firstOrNull { it.silent && soonest(it, now) <= now } ?: break
@@ -231,41 +271,49 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     }
 
     /** Android reports slices in the order they were sent.
-     * @param ok whether all of it was done. Null when Android did not take it at all. */
-    fun report(slice: Slice, ok: Boolean?, now: Long) {
+     * @param ok whether all of it was done. Null when Android did not take it at all.
+     * @param at when the report reached the app. Since then it may have waited for the main thread. */
+    fun report(slice: Slice, ok: Boolean?, now: Long, at: Long = now) {
         if (slice !in sent) return
         if (slice.mends) {
             sent -= slice
-            if (!mender.report(slice, ok == true, now)) interrupted(ok, now)
+            if (!mender.report(slice, ok == true, now)) interrupted(ok, now, at)
         } else if (slice.ends) {
             mender.ask(left())
-            for (finger in all) over(finger, Reply.STALE)
+            val lost = all; val legs = under()
             down.clear()
             sent.clear()
             ending = false
-        } else if (ok == true) done(slice, now)
-        else if (!ending) interrupted(ok, now)
+            legs.forEach { it.reached(false) }
+            for (finger in lost) over(finger, Reply.STALE)
+        } else if (ok == true) done(slice, now, at)
+        else if (!ending) interrupted(ok, now, at)
     }
 
-    private fun interrupted(ok: Boolean?, now: Long) {
+    private fun interrupted(ok: Boolean?, now: Long, at: Long) {
         val together = all.size > 1
-        lose(if (ok == null) Reply.FAILED else Reply.STALE, now)
-        if (ok != null) lost(together)
+        // Nobody has to know when there was only something to put right.
+        val any = !idle
+        lose(if (ok == null) Reply.FAILED else Reply.STALE, now, at)
+        if (ok != null && any) lost(together)
     }
 
-    private fun done(slice: Slice, now: Long) {
+    private fun done(slice: Slice, now: Long, at: Long) {
         // Android was busy, and everything after this is late too. Or it was thought to be, and is not.
-        val off = now - slice.end
+        val off = at - slice.end
         val shift = if (off > BUSY_MS) off - BUSY_MS else minOf(off, 0)
+        late = if (shift == 0L) minOf(late, off) else off - shift
         tail += shift
-        for (one in sent) one.end += shift
+        for (one in sent) { one.begin += shift; one.end += shift }
         for (one in down) if (one.slice in sent) one.free += shift
         sent -= slice
+        if (hears && unheard && deaf == Long.MAX_VALUE) deaf = now + HEARD_MS
         // What Android does later than planned is not over yet.
         for (one in slice.fingers) if (one.slice === slice) one.free += maxOf(0, off)
-        for (piece in slice.pieces) if (piece.lands && off > 0) piece.finger.let {
-            if (it.half >= 0) came[it.half] = maxOf(came[it.half], slice.begin + piece.start + off)
-            if (it.from == slice.begin + piece.start) it.from += off
+        for (piece in slice.pieces) if (piece.lands) piece.finger.let {
+            val came = slice.begin + piece.start + maxOf(0, off)
+            if (it.half >= 0) this.came[it.half] = maxOf(this.came[it.half], came)
+            if (!piece.again) it.from = maxOf(it.from, came)
         }
         for (piece in slice.pieces) {
             if (piece.lands) piece.finger.landed()
@@ -275,21 +323,67 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             over(piece.finger, if (piece.finger.backing) Reply.STALE else Reply.DONE)
     }
 
-    private fun lose(reply: Reply, now: Long) {
-        if (all.isNotEmpty()) mender.ask(left())
+    private fun lose(reply: Reply, now: Long, at: Long = now) {
+        if (checks && all.isNotEmpty()) {
+            mender.ask(left())
+            cut = sent.firstOrNull()
+            named = down.firstOrNull()?.id
+            cutAt = at
+            quick = QUICK
+        }
         calm = now + CALM_MS
-        if (checks) { heal = now + (HEAL_MS shl minOf(tries, 2)); if (tries++ >= TRIES) { heal = Long.MAX_VALUE; tries = 0 } }
-        val lost = (all + waiting).distinct()
+        // What is left presses on, and soon that is a long press. Android refuses to put anybody down beside it, so to take it
+        // away hurts no finger of the user. But each of its movements interrupts that. When it is not clear, that can wait.
+        if (mender.keeps && (cut != null || mender.likely) && quick-- > 0) { pause = now + PAUSE_MS; heal = pause; quiet = now + HEAL_MS }
+        else if (checks) later(now)
+        val lost = (all + waiting).distinct(); val legs = under()
+        unheard = false
         waiting.clear()
         down.clear()
         sent.clear()
         ending = false
+        legs.forEach { it.reached(false) }
         for (finger in lost) over(finger, reply)
     }
 
-    /** Those that Android may still count if all this was cut short. */
-    private fun left() = (sent.filter { !it.mends }.map { it.fingers } + listOf(down)).filter { it.isNotEmpty() }.distinct().map { all ->
-        all.mapIndexed { i, it -> if (i == 0) Mender.Left(it.id, it.x, it.y) else Mender.Left(it.id, it.startX, if (moved(it)) it.startY else off(it)) }
+    private fun later(now: Long) {
+        cut = null
+        heal = now + (HEAL_MS shl minOf(tries, 2))
+        if (tries++ >= TRIES) { heal = Long.MAX_VALUE; tries = 0 }
+        quiet = heal
+    }
+
+    /** Legs that Android was still to finish. */
+    private fun under() = sent.flatMap { it.pieces }.flatMap { it.legs }
+
+    /** Those that Android may still count if all this was cut short. The second press of a double tap has a number of its own. */
+    private fun left() = (sent.filter { !it.mends }.map { it.fingers } + listOf(down)).filter { it.isNotEmpty() }.distinct().flatMap { all ->
+        (0..if (all.any { it.twice }) 1 else 0).map { more -> left(all) { if (it.twice) it.id + more else it.id } }
+    }
+
+    /** What it counts most likely: two that were down, or one with another number than the event that should have ended it.
+     * Empty when that is nothing. And the numbers of all that could be left alone if that is wrong.
+     * @param slice all before it was done, and nothing after it. When in it that was is a guess. */
+    private fun likely(slice: Slice): Pair<List<Mender.Left>, Set<Int>> {
+        fun there(at: Long) = slice.pieces.filter { (at >= it.start || !it.lands) && (at < it.end || !it.lifts) }
+        // Fingers that come when one of the user is already there have numbers that are one higher.
+        fun alone(all: List<Piece>, more: Int) = all.singleOrNull()?.let { it.id + more }?.takeIf { it != (named?.plus(more) ?: 0) }
+        // Where the user's finger cuts others short, it does that when it comes. If it did not, it was there before them.
+        val more = if (met > 0 && met < began + MEETS_MS && cutAt - met > MEETS_MS) 1 else 0
+        // It was not over yet, or it would have been reported as done. And on the edge, to look for one that is gone does no harm.
+        val at = minOf(cutAt - slice.begin - late, slice.end - slice.begin - 1)
+        val then = (-1L..1L).map { there(at + it) }.maxBy { it.size }
+        val left = if (then.size == 2 || alone(then, more) != null) left(then.map { it.finger }) { one -> then.first { it.finger === one }.id + more } else emptyList()
+        return left to slice.pieces.flatMap { listOf(there(it.start), there(it.end)) }.flatMap { all -> (0..1).mapNotNull { alone(all, it) } }.toSet()
+    }
+
+    /** Only one of two can be cancelled. The other one has to lift. */
+    private fun left(all: List<Finger>, number: (Finger) -> Int): List<Mender.Left> {
+        val lifts = if (all.size < 2) null else all.minBy { it.harm }
+        return all.map { one ->
+            if (one !== lifts) Mender.Left(number(one), one.x, one.y)
+            else home(one, true).let { way -> way.last().let { Mender.Left(number(one), it.x, it.y, if (it.ms == 0L) 1 else LIES_MS, way.first().x to way.first().y) } }
+        }
     }
 
     private fun over(finger: Finger, reply: Reply) {
@@ -304,7 +398,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
 
     /** The last finger can be cancelled. Android still knows its number, or gives it 0. */
     private fun end(now: Long): Slice? {
-        val last = all.singleOrNull()?.takeIf { it.taken && (it.id == 0 || it in down) } ?: return null
+        val last = all.singleOrNull()?.takeIf { it.taken && it.legs.isEmpty() && (it.id == 0 || it in down) } ?: return null
         ending = true
         tail = maxOf(tail, now)
         return Slice(listOf(Piece(last, last.x, last.y, 0, listOf(Stop(last.x, last.y, 1)), lands = false, lifts = true)), ends = true)
@@ -312,18 +406,33 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
 
     /** Nobody is down. */
     private fun first(now: Long): Slice? {
+        if (now < pause) { wake = minOf(wake, pause); return null }
+        // By now it is known whether that was the user.
+        cut?.let { slice ->
+            cut = null
+            val (left, alone) = likely(slice)
+            mender.guess(left, alone)
+            if (left.isEmpty()) later(now)
+        }
         // Nothing would tell whether it worked, and beside the user's finger it does not.
-        if (mender.blind && calm > 0) {
+        if (mender.blind && calm > 0 && !mender.likely) {
             if (now < calm) { wake = minOf(wake, calm); return null }
             calm = 0
             mender.again()
         }
         if (waiting.isNotEmpty() || now >= heal || last || sent.lastOrNull()?.mends == true) {
-            mender.next(now, sent.isEmpty())?.let { tail = now + it.pieces.maxOf(Piece::end); return it }
+            // To ask puts a finger down, and that would end one of the user's where both are watched.
+            val asks = waiting.isNotEmpty() || now >= quiet || last
+            mender.next(now, sent.isEmpty(), asks)?.let { tail = now + it.pieces.maxOf(Piece::end); return it }
+            if (mender.doubt && !asks) { wake = minOf(wake, quiet); return null }
             if (mender.failed) { lose(Reply.FAILED, now); heal = Long.MAX_VALUE; return null }
             if (mender.doubt) { wake = minOf(wake, mender.wake); return null }
             if (sent.isEmpty()) { heal = Long.MAX_VALUE; tries = 0 }
-        } else if (heal != Long.MAX_VALUE) wake = minOf(wake, heal)
+        } else {
+            // Whoever had to wait for this has been called off.
+            if (heal == Long.MAX_VALUE && mender.midway) { heal = now + HEAL_MS; quiet = heal }
+            wake = minOf(wake, heal)
+        }
         if (waiting.isEmpty()) return null
         // A new gesture takes away what is still under way.
         if (sent.isNotEmpty()) { call(now) { tail }; return null }
@@ -334,6 +443,10 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         numbers = 0
         began = now
         tail = now
+        late = CALL_MS
+        met = 0
+        unheard = true
+        deaf = Long.MAX_VALUE
         return slice(now, group)
     }
 
@@ -351,7 +464,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             }
             return minOf(maxOf(ready, soonest(one, now)), NEVER)
         }
-        val all = turn.filter { !it.silent }.map { it to start(it) }.filter { it.second < NEVER }.sortedByDescending { it.first.left }
+        val all = turn.filter { !it.silent }.map { it to start(it) }.filter { it.second < NEVER }
+            // Android names the wrong finger when one goes down again that is before another in a gesture.
+            .sortedWith(compareBy({ it.first.twice }, { -it.first.left }))
         val (one, at) = all.firstOrNull() ?: return emptyList()
         var plan = listOf(one); var begin = at; var sum = Long.MAX_VALUE
         all.getOrNull(1)?.let { (other, then) ->
@@ -397,7 +512,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
 
     /** Some are down. */
     private fun more(now: Long): Slice? {
-        for (one in down) if (one.taken && !one.backing && down.size > 1 && (one !== down[0] || down.any { !it.taken })) back(one, now)
+        // A press that was to be cancelled has gone back to its button. When the other one is called off too, it may have to lift.
+        if (down.size > 1) for (one in down) if (one.taken && (!one.backing || one.harm == 2 && !one.lifts && leaves(one))) back(one, now)
         val fit = turn.firstOrNull { !it.silent && joins(it, now, maxOf(now, tail, soonest(it, now))) }
         call(now) { if (it === fit) tail else down.maxOf { one -> if (one.open || one.taken) NEVER else maxOf(one.free + one.rest, tail) + one.left } }
         val another = fit?.takeIf { it.sure > now && soonest(it, now) <= maxOf(now, tail) }
@@ -434,7 +550,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private fun due(one: Finger) = if (one.rest == 0L) one.free else if (one.slice in sent) Long.MAX_VALUE else one.free + one.rest
 
     /** Whether a finger can join those that are down, at a time to come. */
-    private fun joins(one: Finger, now: Long, at: Long) = down.size == 1 && one.lane >= 0 && down[0].lane >= 0 && down[0].lane != one.lane && at < NEVER &&
+    private fun joins(one: Finger, now: Long, at: Long) = down.size == 1 && !down[0].taken && one.lane >= 0 && down[0].lane >= 0 && down[0].lane != one.lane && at < NEVER &&
         sent.none { slice -> slice.pieces.any { it.finger.lane == one.lane && it.finger !in down } } &&
         at + opening(one) - began <= joinBy &&
         // Two with the last number at once would be one to Android. And if it cannot be made sure that nobody else has
@@ -447,8 +563,10 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
      * waits for all of the touch that has the last one. So the fewer there are, the more it is worth to wait. */
     private fun patience(one: Finger) = maxOf(if (one.whole) opening(one) / 2 else 0, if (numbers < FEW) 0 else 2 * LONG_MS / (LAST - minOf(numbers, LAST) + 4))
 
-    /** Whether a finger is through and may leave. The first one waits until Android has seen the next one come, or all others go. */
-    private fun ready(one: Finger) = one.legs.isEmpty() && !one.open && (!one.taken || one.backing) && (one !== down[0] ||
+    /** Whether a finger is through and may leave. */
+    private fun ready(one: Finger) = one.legs.isEmpty() && free(one)
+    /** The first one waits until Android has seen the next one come, or all others go. */
+    private fun free(one: Finger) = !one.open && (!one.taken || one.backing && leaves(one)) && (one !== down[0] ||
         sent.none { slice -> slice.pieces.any { it.finger !== one && (it.lands || down.size == 1) } })
 
     /** The least that has to go in one piece: all of a short touch, and enough of a longer one to make clear what it is. */
@@ -462,21 +580,28 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Everybody goes on along its way for as long as the slice lasts, each part at its own pace. */
     private fun slice(now: Long, comers: List<Finger>): Slice {
         val begin = maxOf(now, tail)
+        if (begin > tail) late = maxOf(tail + late - begin, CALL_MS)
         val at = if (down.isEmpty()) 0L else 1L
         // Everybody has to be there when somebody comes. Android counts them.
         val until = comers.maxOfOrNull { at + if (it.twice) it.left + GAP_MS else 0 } ?: 0
         for (one in comers) {
-            one.id = minOf(numbers, LAST)
-            numbers += if (one.twice) 2 else 1
+            one.id = minOf(numbers++, LAST)
             one.from = begin + at
             one.free = one.from
             if (one.half >= 0) came[one.half] = one.from + if (one.twice) one.left + GAP_MS else 0
         }
+        numbers += comers.count { it.twice }
         gone.removeAll { bound(it, now) <= now }
         waiting -= comers.toSet()
         down += comers
-        // Android would say nothing of a slice in which it sees nothing. One that is alone can have all it needs.
-        val room = if (down[0].lane < 0) ALL_MS else maxOf(SLICE_MS, comers.maxOfOrNull { at + opening(it) } ?: down.minOf { seen(it, still(it, now, begin)) })
+        // Android would say nothing of a slice in which it sees nothing. One that is alone can have all it needs. But not the
+        // end of a press: once Android has that, it calls the finger by another number, and stops if an app drags with it.
+        val room = if (down[0].lane < 0 && down[0].legs.any { it.x != down[0].x || it.y != down[0].y }) ALL_MS
+            else if (comers.isNotEmpty()) maxOf(SLICE_MS, comers.maxOf { at + opening(it) })
+            else down.minOf { seen(it, still(it, now, begin)) }.let { soon ->
+                // It ends when somebody leaves, so that this is known at once.
+                val until = down.filter(::free).minOfOrNull { maxOf(1, still(it, now, begin) + it.left) } ?: SLICE_MS
+                if (soon < SLICE_MS && down.none { shows(it, still(it, now, begin)) }) soon else maxOf(minOf(SLICE_MS, until), soon) }
         val pieces = ArrayList<Piece>()
         val busy = ArrayList<Finger>()
         for (one in down.toList()) {
@@ -486,7 +611,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             if (one.whole) {
                 val leg = one.legs.first()
                 for (from in listOfNotNull(start, if (one.twice) start + leg.ms + GAP_MS else null))
-                    pieces += Piece(one, fromX, fromY, from, listOf(Stop(leg.x, leg.y, from + leg.ms)), lands = true, lifts = true)
+                    pieces += Piece(one, fromX, fromY, from, listOf(Stop(leg.x, leg.y, from + leg.ms)), lands = true, lifts = true, again = from > start)
                 one.x = leg.x
                 one.y = leg.y
                 one.legs.clear()
@@ -550,6 +675,26 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         return still + ms
     }
 
+    /** Whether a finger is somewhere else at the end of a slice, or leaves in it. One that turns round can be back where it
+     * was, and Android need not have looked in between. */
+    private fun shows(one: Finger, still: Long): Boolean {
+        if (one.legs.isEmpty()) return ready(one) && still <= SLICE_MS
+        var left = SLICE_MS - still
+        var from = one.fromX to one.fromY
+        var gone = one.gone
+        for (leg in one.legs) {
+            if (left <= 0) break
+            val ms = minOf(left, leg.ms - gone)
+            if (gone + ms < leg.ms) return place(from, leg, gone + ms) != one.x to one.y
+            left -= ms
+            gone = 0
+            from = leg.x to leg.y
+        }
+        return left < SLICE_MS - still && from != one.x to one.y
+    }
+
+    private fun place(from: Pair<Int, Int>, leg: Leg, ms: Long) = Math.round(from.first + (leg.x - from.first) * (ms.toFloat() / leg.ms)) to
+        Math.round(from.second + (leg.y - from.second) * (ms.toFloat() / leg.ms))
     private fun place(one: Finger, leg: Leg, ms: Long) = Math.round(one.fromX + (leg.x - one.fromX) * (ms.toFloat() / leg.ms)) to
         Math.round(one.fromY + (leg.y - one.fromY) * (ms.toFloat() / leg.ms))
 
@@ -569,19 +714,41 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         }
     }
 
+    /** What has moved is no press any more. */
     private fun moved(one: Finger) = abs(one.x - one.startX) > slop || abs(one.y - one.startY) > slop
-    /** A press is over when the finger leaves what it holds. */
-    private fun off(one: Finger) = (3 * slop).let { if (one.startY > 2 * it) one.startY - it else one.startY + it }
+    /** But a button is let go of only when the finger is outside of it, and [slop] more. */
+    private val away = maxOf(3 * slop, (OUT_MS * pace).toInt())
+    private fun far(one: Finger) = abs(one.x - one.startX) > away || abs(one.y - one.startY) > away
 
-    /** One that is not alone cannot be cancelled. What it has moved goes back to where it was. */
+    /** Whether one that was called off lifts. If it can, it waits until it is alone, and is cancelled. But two never are, and nobody
+     * waits for one that is held. */
+    private fun leaves(one: Finger) = one.harm == 0 || down.any { it !== one && (it.open || it.taken && (one.harm < it.harm || one.harm == it.harm && one !== down[0])) }
+
+    /** Where one that is called off goes. It lets go of what it presses, and what it has moved goes back to where it was. But some
+     * apps click when a finger comes back to a button and lifts there. */
+    private fun home(one: Finger, lifts: Boolean): List<Leg> {
+        val (outX, outY) = one.out ?: (one.startX to if (one.startY > 2 * away) one.startY - away else one.startY + away)
+        val out = Leg(outX, outY, OUT_MS)
+        fun back(x: Int, y: Int) = Leg(one.startX, one.startY, (hypot((x - one.startX).toFloat(), (y - one.startY).toFloat()) / pace).toLong().coerceIn(OUT_MS, 250))
+        if (one.harm == 2 && lifts) return listOf(out)
+        if (one.harm > 0) return if (far(one)) listOf(back(one.x, one.y)) else listOf(out, back(outX, outY))
+        if (far(one)) return listOf(Leg(one.x, one.y, 0))
+        // A scroll goes on until it is no press for sure.
+        val share = minOf(1f, (away + 1f) / abs(one.endY - one.startY))
+        return listOf(Leg(one.startX + ((one.endX - one.startX) * share).roundToInt(), one.startY + ((one.endY - one.startY) * share).roundToInt(), OUT_MS))
+    }
+
+    /** One that is not alone cannot be cancelled. */
     private fun back(one: Finger, now: Long) {
         one.backing = true
+        one.lifts = leaves(one)
+        one.legs.clear()
+        one.gone = 0
+        one.rest = 0
         one.fromX = one.x
         one.fromY = one.y
-        fun leg(way: Float, y: Int) = Leg(one.startX, y, (way / pace).toLong().coerceIn(32, 250))
-        val off = off(one)
-        follow(one, (if (moved(one)) listOf(leg(hypot((one.x - one.startX).toFloat(), (one.y - one.startY).toFloat()), one.startY))
-            else listOf(leg(3f * slop, off), leg(3f * slop, one.startY))) + Leg(one.startX, one.startY, STILL_MS), now)
+        val way = home(one, one.lifts)
+        follow(one, way + way.last().let { Leg(it.x, it.y, STILL_MS) }, now)
     }
 
     /** When Android sends the last event of these. It looks at its own pace and at every start and end, and says
@@ -637,6 +804,19 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         /** A touch of ours would end that finger where both are watched, as Android's own swipes for Home, Back and the last apps
          * are. The next touch of the model does not wait for this. */
         private const val HEAL_MS = 3_000L
+        /** Until an app has forgotten the speed of a finger that nobody moves any more. */
+        private const val PAUSE_MS = 45L
+        /** That often, until it is a long press anyway. */
+        private const val QUICK = 8
+        /** What a call to Android takes, until its first report shows that. */
+        private const val CALL_MS = 1L
+        /** Until the user's finger has cut others short. */
+        private const val MEETS_MS = 8L
+        /** Longer than that, for one that comes from somewhere else. */
+        private const val LIES_MS = 74L
+        /** From the report until the pixel has heard of it for sure. */
+        private const val HEARD_MS = 150L
+        private const val OUT_MS = 32L
         private const val TRIES = 7
         /** Android has no more numbers. Only one finger at a time gets to this one. */
         private const val LAST = 10

@@ -52,9 +52,10 @@ internal object WheelPath {
  * is drawn or asked there holds them up.
  *
  * A side is the half that a touch is in. -1 is for one that has the whole screen to itself.
+ * @param halves where they are, or nothing when the screen is whole.
  * @param lost called when Android took the touches away. Someone else is using the screen. */
 internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect, private val overlay: SkydiveOverlays,
-    private val holdLimitMs: Long, private val lost: () -> Unit) {
+    private val holdLimitMs: Long, private val halves: () -> List<Rect>, private val lost: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val slop = ViewConfiguration.get(ax).scaledTouchSlop.toFloat()
     private val density = ax.resources.displayMetrics.density
@@ -64,7 +65,9 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     private val fingers = Fingers(slop.toInt(), 3 * density,
         // On Android 13 the second window is told that its finger came down when the first one did. Soon that is a long press.
         joinBy = if (Build.VERSION.SDK_INT < 34) 250 else Long.MAX_VALUE,
-        checks = Build.VERSION.SDK_INT >= 35, apart = Build.VERSION.SDK_INT == 35,
+        // Android 15 has one number for three versions, and only the first one does not do so.
+        checks = Build.VERSION.SDK_INT >= 35, keeps = Build.VERSION.SDK_INT > 35 || Build.ID.startsWith("AP4A") || Build.ID.startsWith("BP1A"),
+        apart = Build.VERSION.SDK_INT == 35,
         // As Android reckons it.
         step = { (1000 / display.refreshRate).toLong() }, lost = { together -> main.post { taken(together) } })
     private val go = Runnable { strokes.go() }
@@ -72,11 +75,13 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     private fun act(what: Fingers.(now: Long) -> Unit) { hand.post { fingers.what(SystemClock.uptimeMillis()); strokes.go() } }
 
-    private fun send(gesture: GestureDescription, done: (Boolean) -> Unit) = try {
+    private fun send(gesture: GestureDescription, done: (ok: Boolean, at: Long) -> Unit) = try {
+        // The answer comes on the main thread. There it is known when it reached the app.
         ax.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(description: GestureDescription) = done(true)
-            override fun onCancelled(description: GestureDescription) = done(false)
-        }, hand)
+            override fun onCompleted(description: GestureDescription) = told(true)
+            override fun onCancelled(description: GestureDescription) = told(false)
+            private fun told(ok: Boolean) { val at = ax.heardAt ?: SystemClock.uptimeMillis(); hand.post { done(ok, at) } }
+        }, null)
     } catch (e: RuntimeException) {
         Log.w("Joyride", "Touch dispatch failed", e)
         false
@@ -99,13 +104,16 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         lost()
     }
 
-    /** The pixel in the corner has felt a touch: one of the user anywhere, or one of a service on the pixel. */
-    fun felt(user: Boolean) {
-        if (!user) return act { arrived() }
+    /** A finger of the user has come down somewhere. */
+    fun met(at: Long) {
         userAt = SystemClock.uptimeMillis()
         // Later versions tell the user's finger from ours.
-        if (Build.VERSION.SDK_INT in 35..36) act { now -> doubt(now) }
+        if (Build.VERSION.SDK_INT in 35..36) act { now -> doubt(now, at) }
     }
+    /** The pixel in the corner has felt a finger of a service come down, or go. */
+    fun felt(gone: Boolean) = act { felt(gone) }
+    /** It has heard one of a service come down somewhere else. */
+    fun heard() = act { heard() }
 
     /** What a finger goes down on. A browser needs the focus for longer than another app, or it drops what the finger does.
      * @param page whether it is a web page. Null when nobody has asked yet.
@@ -122,7 +130,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         twice: Boolean = false, after: (suspend () -> Unit)? = null, sure: () -> Unit = {}, still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply = coroutineScope {
         val over = CompletableDeferred<Reply>()
         lateinit var finger: Finger
-        finger = Finger(lane, x.toInt(), y.toInt(), legs, binds(on, ground.page), side, whole, twice, keeps = after != null, over = { over.complete(it) },
+        finger = Finger(lane, x.toInt(), y.toInt(), legs, binds(on, ground.page), side, whole, twice, keeps = after != null, out = out(side, x, y), over = { over.complete(it) },
             ask = asks({ finger }, sure, fits), still = still, wonder = wonders({ finger }, on, ground))
         try {
             act { add(finger) }
@@ -130,6 +138,20 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         } finally {
             act { take(finger) }
             coroutineContext.cancelChildren()
+        }
+    }
+
+    /** A little way into the other half. A finger stays with the window it went down in, and presses nothing of it from there. */
+    private fun out(side: Int, x: Float, y: Float): Pair<Int, Int>? {
+        val all = halves()
+        val mine = all.getOrNull(side) ?: return null
+        val other = all.getOrNull(1 - side) ?: return null
+        val far = (OUT_DP * density).toInt()
+        return when {
+            mine.bottom <= other.top -> x.toInt() to other.top + far
+            mine.top >= other.bottom -> x.toInt() to other.bottom - far
+            mine.right <= other.left -> other.left + far to y.toInt()
+            else -> other.right - far to y.toInt()
         }
     }
 
@@ -169,10 +191,10 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     suspend fun tap(side: Int, x: Float, y: Float, long: Boolean, ground: Ground, twice: Boolean = false, alone: Boolean = false, after: (suspend () -> Unit)? = null,
         still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply {
         if (holds(if (alone) -1 else side) || !screen.contains(x.toInt(), y.toInt())) return Reply.FAILED
-        val leg = Leg(x.toInt(), y.toInt(), if (long) ViewConfiguration.getLongPressTimeout() + 200L else TAP_MS)
+        val leg = Leg(x.toInt(), y.toInt(), if (long) maxOf(ViewConfiguration.getLongPressTimeout() + 200L, LONG_MS) else TAP_MS)
         val lane = if (alone) -1 else lane(side, long)
         val on = if (long) holding else Fingers.HELD to Fingers.PAGE_MS
-        return touch(lane, side, x, y, listOf(leg), on, ground, !long || lane < 0, twice, after, { overlay.point(x, y, true) }, still, fits)
+        return touch(lane, side, x, y, listOf(leg), on, ground, !long, twice, after, { overlay.point(x, y, true) }, still, fits)
     }
     /** Once a view has made a long press of it, it no longer matters where the focus is. */
     private val holding get() = ViewConfiguration.getLongPressTimeout() + 80L to Fingers.HELD
@@ -252,7 +274,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     suspend fun down(id: Long, side: Int, half: Int, x: Float, y: Float, ground: Ground, still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply = coroutineScope {
         if (!used.add(id) || holds(side) || !screen.contains(x.toInt(), y.toInt())) return@coroutineScope Reply.FAILED
         val touch = Held(side, x, y)
-        touch.finger = Finger(if (edge(x, y)) -1 else lane(side, true), x.toInt(), y.toInt(), emptyList(), binds(holding, ground.page), half, open = true,
+        touch.finger = Finger(if (edge(x, y)) -1 else lane(side, true), x.toInt(), y.toInt(), emptyList(), binds(holding, ground.page), half, open = true, out = out(half, x, y),
             landed = { touch.since = SystemClock.uptimeMillis(); touch.landed.complete(Reply.DONE) }, over = { touch.landed.complete(it); touch.over.complete(it) },
             ask = asks({ touch.finger }, { touch.pointer = overlay.point(x, y, true).also { it.held = true } }, fits), still = still,
             wonder = wonders({ touch.finger }, holding, ground))
@@ -270,7 +292,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     suspend fun move(id: Long, x: Float, y: Float): Reply {
         val touch = held[id] ?: return Reply.STALE
-        if (!screen.contains(x.toInt(), y.toInt())) return Reply.STALE
+        // It may still be on its way down. Nothing would take it away then.
+        if (touch.landed.await() != Reply.DONE || !screen.contains(x.toInt(), y.toInt())) return Reply.STALE
         if (x.toInt() == touch.x.toInt() && y.toInt() == touch.y.toInt()) return Reply.DONE
         val ms = (hypot(x - touch.x, y - touch.y) / density / 3f).toLong().coerceIn(32, 250)
         overlay.point(x, y, false, ms, touch.pointer)
@@ -280,12 +303,13 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         act { now -> move(touch.finger, Leg(x.toInt(), y.toInt(), ms) { there.complete(it) }, now) }
         val ok = there.await()
         touch.movedAt = SystemClock.uptimeMillis()
-        if (!ok) forget(id, touch)
+        if (!ok) { forget(id, touch); act { take(touch.finger) } }
         return if (ok && held[id] === touch) Reply.DONE else Reply.STALE
     }
 
     suspend fun up(id: Long): Reply {
         val touch = held[id] ?: return Reply.STALE
+        if (touch.landed.await() != Reply.DONE) return Reply.STALE
         // A finger that lifts while moving throws what it holds. One that never moved is a press and hold,
         // or the model would have clicked. Lifted at once it would open what it was meant to pick.
         val now = SystemClock.uptimeMillis()
@@ -307,7 +331,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         if (id != null) used += id
         for ((one, touch) in held.toList()) if (id == null || one == id) {
             forget(one, touch)
-            act { take(touch.finger) }
+            // Taken one after the other, the first would leave without letting go of what it presses.
+            if (id != null) act { take(touch.finger) }
         }
         if (id == null) act { takeAll() }
     }
@@ -330,6 +355,9 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         const val EASE_PX = 8f
         const val EASE_MS = 100L
         const val TAP_MS = 45L
+        /** Some apps count by themselves, up to half a second. */
+        const val LONG_MS = 600L
+        const val OUT_DP = 24
         const val NEWS_MS = 300L
         /** For Android to get back to normal after the last touch. It is hardly ever needed. */
         const val HEAL_MS = 3_000L

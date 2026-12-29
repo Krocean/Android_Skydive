@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /** Android as far as fingers go. It moves them as it is told, and counts them as versions from 15 on do. */
-private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
+private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keeps: Boolean = true) {
     class Touch(val finger: Finger, val at: Long) {
         val points = arrayListOf(finger.startX to finger.startY)
         val times = arrayListOf(at)
@@ -18,11 +18,15 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
     var now = 1_000L
     val touches = ArrayList<Touch>()
     val replies = HashMap<Finger, Reply>()
+    /** When they were given. */
+    val told = HashMap<Finger, Long>()
     var losses = 0
     /** Fingers that Android counts, and those it was sent. */
     val counted = LinkedHashSet<Int>()
     private val own = LinkedHashMap<Finger, Int>()
+    private val whose = HashMap<Int, Finger>()
     private var numbers = 0
+    private var more = 0
     private val events = ArrayList<Event>()
     private val later = ArrayList<Pair<Long, () -> Unit>>()
     private var free = 0L
@@ -32,10 +36,23 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
     var covered = false
     var works = true
     var deaf = false
+    /** The pixel is told when a finger comes down elsewhere. */
+    var hears = false
     var gestures = 0
-    val fingers = Fingers(24, 9f, joinBy, checks, false, { 8 }) { losses++ }
+    /** When something was sent to put things right. */
+    val mends = ArrayList<Long>()
+    /** Fingers that Android has let come down. The others hurt nobody. */
+    var landed = 0
+    /** Android is busy until then, and does all of it late. */
+    var hangs = 0L
+    /** How long the main thread of the app holds up what it is told. */
+    var busy = 0L
+    private var spoken = 0L
+    val fingers = Fingers(24, 9f, joinBy, checks, keeps, false, { STEP }) { losses++ }
 
     fun after(ms: Long, what: () -> Unit) { later += now + ms to what }
+    /** It hears one thing after the other. */
+    private fun tell(ms: Long, what: () -> Unit) { spoken = maxOf(spoken, now + ms + busy); later += spoken to what }
 
     /** Those that are down when everything is over. */
     private fun left() = own.keys.toMutableList().also { for (event in events) if (event.kind == DOWN) it += event.piece.finger else if (event.kind == UP) it -= event.piece.finger }
@@ -43,30 +60,54 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
     private fun accept(slice: Fingers.Slice) {
         gestures++
         if (!works) return fingers.report(slice, null, now)
+        if (slice.pieces[0].finger.lane == Fingers.MENDER) mends += now
         if (slice.ends) return cancel(slice)
-        val begin = maxOf(now, free)
         // Android takes every finger away when one of these is not so.
         val staying = slice.pieces.filter { !it.lands }
+        // One that goes on with nobody does that too, and is done then. What puts things right may begin anew that way.
+        if (slice.pieces[0].finger.lane == Fingers.MENDER && staying.isEmpty() && left().isNotEmpty()) cancel()
+        val begin = maxOf(now, free)
         if (cut && left() != staying.map { it.finger }) return cancel(slice)
         assertEquals("all that are down go on", left(), staying.map { it.finger })
         assertTrue(staying.all { it.start == 0L })
         if (staying.isNotEmpty()) assertTrue("one that joins comes a moment later", slice.pieces.filter { it.lands }.all { it.start > 0 })
         for (a in slice.pieces) if (a.lifts) assertTrue("nobody comes while another one goes", slice.pieces.none { it.lands && it.start == a.end })
         for (piece in slice.pieces) {
-            for ((i, stop) in piece.way.withIndex()) {
-                assertTrue("time goes on", i == 0 || stop.at > piece.way[i - 1].at)
-                if (i > 0 || piece.lands) events += Event(begin + stop.at, slice, piece, if (i == 0) DOWN else if (i == piece.way.lastIndex && piece.lifts) UP else MOVE, stop)
-            }
+            // Where these come down they must do no harm.
+            if (piece.finger.lane == Fingers.MENDER && piece.lands) assertEquals(0 to 0, piece.way[0].x to piece.way[0].y)
+            assertTrue("time goes on", piece.way.zipWithNext().all { (a, b) -> b.at > a.at })
         }
-        free = begin + slice.pieces.maxOf { it.end }
-        events.sortBy { it.at }
+        // Android looks where they are at every start and end, and at its own pace in between. It says nothing when nobody has
+        // moved, and what comes next follows right behind the last thing it said.
+        val keys = slice.pieces.flatMapTo(java.util.TreeSet()) { listOf(it.start, it.end) }
+        val places = HashMap<Fingers.Piece, Pair<Int, Int>>()
+        var at = keys.first()
+        var last = -1L
+        while (true) {
+            for (piece in slice.pieces) if (at in piece.start..piece.end) {
+                val (x, y) = piece.place(at)
+                val before = places.put(piece, x to y)
+                val kind = if (at == piece.start && piece.lands) DOWN else if (at == piece.end && piece.lifts) UP else MOVE
+                if (kind == MOVE && (before == null || before == x to y)) continue
+                events += Event(begin + at, slice, piece, kind, Fingers.Stop(x, y, at))
+                last = begin + at
+            }
+            val key = keys.higher(at) ?: break
+            at = if (slice.pieces.any { at in it.start..it.end }) minOf(key, at + STEP) else key
+        }
+        assertTrue("Android calls off what shows nothing", last >= 0)
+        free = last
     }
 
-    private fun say(slice: Fingers.Slice, ok: Boolean) { if (!deaf) after(2) { fingers.report(slice, ok, now) } }
+    private fun say(slice: Fingers.Slice, ok: Boolean) { val at = now; if (!deaf) tell(2) { fingers.report(slice, ok, now, at) } }
+    /** What is still to happen of what Android was sent. */
+    val planned get() = events.size
+    /** Fingers that press on although nobody knows of them any more. One in the corner presses nothing. */
+    val strays get() = (counted - own.values.toSet()).filter { whose[it]?.lane != Fingers.MENDER }
 
     /** The event that ends everything is about the first finger that is down when all is over. */
     fun cancel(last: Fingers.Slice? = null) {
-        val number = left().firstOrNull()?.let { own[it] ?: (numbers + events.filter { e -> e.kind == DOWN }.indexOfFirst { e -> e.piece.finger === it }) } ?: 0
+        val number = left().firstOrNull()?.let { own[it] ?: minOf(LAST, numbers + events.filter { e -> e.kind == DOWN }.indexOfFirst { e -> e.piece.finger === it }) } ?: 0
         if (own.isNotEmpty()) {
             if (own.size > 1 && last?.ends == true) fail("two are never cancelled on purpose")
             if (last == null) cut = true
@@ -78,16 +119,30 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
         last?.let { say(it, false) }
     }
 
+    /** The user puts a finger down. That ends what is under way, and the first of ours after it has a number that is one higher. */
+    fun user() {
+        val at = now
+        if (own.isNotEmpty() || events.isNotEmpty()) cancel()
+        more = 1
+        tell(3) { fingers.doubt(now, at) }
+    }
+
     private fun run(event: Event) {
         val finger = event.piece.finger
         if (event.kind == DOWN) {
-            if (own.isEmpty()) numbers = 0
-            val fits = counted.size == own.size && numbers !in counted
-            own[finger] = numbers
+            if (own.isEmpty()) { numbers = more; more = 0 }
+            val number = minOf(numbers, LAST)
+            assertFalse("two with one number are one to Android", number in own.values)
+            val fits = counted.size == own.size && number !in counted
+            own[finger] = number
             if (fits) {
-                counted += numbers
+                landed++
+                counted += number
+                whose[number] = finger
+                assertEquals("one that joins a finger which nobody knows of can stop the phone", own.values.toSet(), counted)
                 if (finger.lane != Fingers.MENDER) touches += Touch(finger, now)
-                else if (own.size == 1 && !covered) after(2) { fingers.arrived() }
+                else if (own.size == 1 && !covered) tell(2) { fingers.felt(false) }
+                if (finger.lane != Fingers.MENDER && own.size == 1 && hears) tell(2) { fingers.heard() }
             }
             numbers++
             return
@@ -96,7 +151,11 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
         val touch = touches.lastOrNull { it.finger === finger && it.up < 0 }
         if (fits) touch?.run { points += event.stop.x to event.stop.y; times += now }
         if (event.kind == UP) {
-            if (fits) { counted -= own.getValue(finger); touch?.up = now }
+            if (fits) {
+                counted -= own.getValue(finger)
+                touch?.up = now
+                if (finger.lane == Fingers.MENDER && counted.isEmpty() && !covered) tell(2) { fingers.felt(true) }
+            }
             own -= finger
         }
     }
@@ -106,7 +165,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
     fun run(ms: Long): Phone {
         repeat(ms.toInt()) {
             go()
-            while (events.firstOrNull()?.let { it.at <= now } == true) {
+            while (now >= hangs && events.firstOrNull()?.let { it.at <= now } == true) {
                 val event = events.removeAt(0)
                 run(event)
                 if (events.none { it.slice === event.slice }) say(event.slice, true)
@@ -114,23 +173,28 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
             val due = later.filter { it.first <= now }
             later -= due.toSet()
             due.forEach { it.second() }
+            // Somebody can end it all at any time, and Android names the first of those that will be there last. Some versions stop
+            // when that one has not come yet.
+            if (own.keys.any { it.lane != Fingers.MENDER }) left().firstOrNull()?.let { assertTrue("the one that Android would name is there", it in own) }
             now++
         }
         return this
     }
 
     fun add(lane: Int, x: Int, y: Int, vararg legs: Leg, binds: Long = 0, whole: Boolean = false, twice: Boolean = false, open: Boolean = false, keeps: Boolean = false,
-        ask: (() -> Unit)? = null, still: () -> Boolean = { true }): Finger {
+        out: Pair<Int, Int>? = null, ask: (() -> Unit)? = null, still: () -> Boolean = { true }): Finger {
         lateinit var finger: Finger
-        finger = Finger(lane, x, y, legs.toList(), binds, if (y < 1160) 0 else 1, whole, twice, open, keeps, ask, still) { assertNull("told once", replies.put(finger, it)) }
+        finger = Finger(lane, x, y, legs.toList(), binds, if (y < 1160) 0 else 1, whole, twice, open, keeps, out, ask, still) { assertNull("told once", replies.put(finger, it)); told[finger] = now }
         fingers.add(finger)
         return finger
     }
     /** @param page the app has a web page there */
     fun tap(lane: Int, y: Int, twice: Boolean = false, keeps: Boolean = false, page: Boolean = false, ask: (() -> Unit)? = null) =
-        add(lane, 500, y, Leg(500, y, 45), binds = if (page) Fingers.PAGE_MS else Fingers.HELD, whole = true, twice = twice, keeps = keeps, ask = ask)
-    fun press(lane: Int, y: Int) = add(lane, 300, y, Leg(300, y, 600), binds = 480)
-    fun swipe(lane: Int, y: Int, page: Boolean = false) = add(lane, 700, y, Leg(700, y - 792, 280), Leg(700, y - 800, 100), binds = if (page) Fingers.HELD else 0)
+        add(lane, 500, y, Leg(500, y, 45), binds = if (page) Fingers.PAGE_MS else Fingers.HELD, whole = true, twice = twice, keeps = keeps, out = out(500, y), ask = ask)
+    fun press(lane: Int, y: Int) = add(lane, 300, y, Leg(300, y, 600), binds = 480, out = out(300, y))
+    fun swipe(lane: Int, y: Int, page: Boolean = false) = add(lane, 700, y, Leg(700, y - 792, 280), Leg(700, y - 800, 100), binds = if (page) Fingers.HELD else 0, out = out(700, y))
+    /** A little way into the other half. A finger stays with the window it went down in, and presses nothing from there. */
+    fun out(x: Int, y: Int) = x to if (y < 1160) 1243 else 1097
     /** A touch whose answer comes after so many milliseconds. */
     fun later(ms: Long, make: (() -> Unit) -> Finger): Finger {
         lateinit var finger: Finger
@@ -149,9 +213,20 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE) {
             assertFalse("$why: ${other.at} beside ${one.at}..$until", other.at > one.at - 100 && other.at < until)
         }
     }
+    /** What was called off has pressed nothing and thrown nothing. */
+    fun checkCalledOff(why: String = "") {
+        // The first press of a double tap has been done by then, and nothing takes that back.
+        for (touch in touches) if (replies[touch.finger] == Reply.STALE && !touch.cancelled && !touch.finger.twice) {
+            val (x, y) = touch.points.last()
+            if (touch.finger.harm == 0) {
+                assertTrue("$why: a list stays where it is", touch.times.indices.none { touch.times[it] > touch.up - 40 && touch.points[it] != x to y })
+                assertTrue("$why: that is no press of any button", abs(y - touch.finger.startY) > 200)
+            } else assertTrue("$why: it lifts outside of its window", (y < 1160) != (touch.finger.startY < 1160))
+        }
+    }
     /** When it was somewhere else than before. */
     fun moved(finger: Finger) = touch(finger).let { t -> t.points.indices.drop(1).filter { t.points[it] != t.points[it - 1] }.map { t.times[it] } }
-    companion object { const val DOWN = 0; const val MOVE = 1; const val UP = 2 }
+    companion object { const val DOWN = 0; const val MOVE = 1; const val UP = 2; const val STEP = 8L; const val LAST = 10 }
 }
 
 class FingersTest {
@@ -345,19 +420,24 @@ class FingersTest {
     }
 
     @Test fun theUsersFingerIsLeftAlone() {
-        for (urgent in listOf(false, true)) {
+        for (urgent in listOf(false, true)) for (at in 10L..480L step 5) {
             val phone = Phone(checks = true)
-            phone.swipe(0, 1000); phone.swipe(1, 2200)
-            phone.run(150)
+            phone.tap(0, 600)
+            phone.run(300)
+            phone.swipe(0, 1000)
+            var over = false
+            phone.after(80) { if (!over) phone.swipe(1, 2200) }
+            phone.run(at)
+            over = true
             phone.cancel()
-            val sent = phone.gestures
+            val landed = phone.landed
             phone.run(200)
-            assertEquals("a finger of the user may be on its way to Home", sent, phone.gestures)
+            assertEquals("$at: a finger of the user may be on its way to Home", landed, phone.landed)
             val tap = if (urgent) phone.tap(0, 600) else null
             phone.run(2_500)
-            if (tap == null) assertEquals(sent, phone.gestures) else assertEquals("the model's next touch does not wait", Reply.DONE, phone.replies[tap])
+            if (tap == null) assertEquals("$at", landed, phone.landed) else assertEquals("$at: the model's next touch does not wait", Reply.DONE, phone.replies[tap])
             phone.run(5_000)
-            assertTrue(phone.fingers.through && phone.counted.isEmpty())
+            assertTrue("$at", phone.fingers.through && phone.counted.isEmpty())
         }
     }
 
@@ -415,6 +495,36 @@ class FingersTest {
         phone.run(40 * 480L)
         // 40 scrolls of 380 ms with a pause of 15 ms. Android runs out of numbers for its fingers every now and then.
         for (lane in 0..1) assertTrue("${ended[lane] - began}", ended[lane] - began in 40 * 380L..40 * 440L)
+    }
+
+    @Test fun twoNeverHaveTheLastNumber() {
+        val phone = Phone()
+        val long = phone.add(0, 700, 1000, Leg(700, 200, 4_300))
+        val next = phone.swipe(0, 1000)
+        val others = List(9) { phone.swipe(1, 2200) }
+        // Android has no more numbers after that of this one. Whoever comes beside it would have the same.
+        val last = phone.add(1, 700, 2200, Leg(700, 1400, 1_500))
+        val after = phone.swipe(1, 2200)
+        phone.run(8_000)
+        assertTrue((others + long + next + last + after).all { phone.replies[it] == Reply.DONE })
+        assertTrue("it has to wait until all are up, and the numbers begin again", phone.touch(next).at > phone.touch(last).up)
+        assertTrue(phone.touch(long).up in phone.touch(last).at..phone.touch(last).up)
+        assertTrue(phone.touch(after).at - phone.touch(next).at in 0..16)
+    }
+
+    @Test fun theFirstOneLeavesOnlyWhenTheNextOneIsThere() {
+        for (at in 250L..375L step 3) for (late in listOf(30L, 60L)) {
+            val phone = Phone()
+            val first = phone.swipe(0, 1000)
+            phone.run(at)
+            val next = phone.swipe(1, 2200)
+            phone.run(4)
+            phone.hangs = phone.now + late
+            // The phone here says whether Android could be asked for one that has not come yet.
+            phone.run(900)
+            assertEquals("$at", listOf(Reply.DONE, Reply.DONE), listOf(phone.replies[first], phone.replies[next]))
+            assertEquals("$at", 700 to 1400, phone.touch(next).points.last())
+        }
     }
 
     @Test fun aLongPressStaysLongAndEndsOnTime() {
@@ -493,17 +603,142 @@ class FingersTest {
         assertTrue(phone.counted.isEmpty())
     }
 
-    @Test fun oneOfTwoGoesBackAndPressesNothing() {
+    @Test fun twoThatAreCalledOffPressNothingAndThrowNothing() {
         val phone = Phone(checks = true)
         val swipe = phone.swipe(0, 1000)
         val press = phone.press(1, 1700)
         phone.run(200)
         phone.fingers.take(swipe); phone.fingers.take(press)
         phone.run(900)
+        phone.checkCalledOff()
         assertEquals(listOf(Reply.STALE, Reply.STALE), listOf(phone.replies[swipe], phone.replies[press]))
-        // What moved is where it was. What did not has left the place it pressed, so nothing happens there.
-        for (touch in phone.touches) assertTrue(touch.cancelled || touch.points.last() == touch.points.first() && touch.points.any { abs(it.second - touch.points.first().second) > 24 })
+        val (scrolled, pressed) = phone.touch(swipe) to phone.touch(press)
+        assertFalse(scrolled.cancelled)
+        assertTrue("it never goes back", scrolled.points.zipWithNext().all { (a, b) -> b.second <= a.second })
+        // Some apps click wherever a finger lifts in a button. When the last one is cancelled, none does.
+        assertTrue(pressed.cancelled && pressed.up >= scrolled.up && phone.out(300, 1700) in pressed.points)
         assertTrue(phone.counted.isEmpty())
+    }
+
+    @Test fun twoPressesThatAreCalledOffOneAfterTheOtherPressNothing() {
+        for (later in 0L..260L step 5) for (order in 0..1) {
+            val phone = Phone(checks = true)
+            val both = arrayListOf(phone.add(0, 300, 900, Leg(300, 900, 2_000), binds = 480, out = phone.out(300, 900)))
+            phone.run(520)
+            both += phone.press(1, 1700)
+            phone.run(100)
+            // The first of these goes out and comes back to be cancelled in the end. That can change on its way.
+            phone.fingers.take(both[order])
+            phone.run(later)
+            phone.fingers.take(both[1 - order])
+            phone.run(500)
+            assertTrue("$later, $order", both.all { phone.replies[it] == Reply.STALE } && phone.counted.isEmpty())
+            phone.checkCalledOff("$later, $order")
+            assertEquals("$later, $order", 1, phone.touches.count { it.cancelled })
+        }
+    }
+
+    @Test fun aScrollThatIsCalledOffIsNoPress() {
+        for (at in 1L..120L step 4) {
+            val phone = Phone(checks = true)
+            val other = phone.swipe(0, 1000)
+            phone.run(100)
+            val swipe = phone.swipe(1, 2200)
+            phone.run(16 + at)
+            phone.fingers.take(swipe)
+            phone.run(700)
+            assertEquals("$at", listOf(Reply.DONE, Reply.STALE), listOf(phone.replies[other], phone.replies[swipe]))
+            // It goes on until that is clear, and rests there.
+            phone.checkCalledOff("$at")
+            assertFalse("$at", phone.touch(swipe).cancelled)
+            assertTrue("$at: ${phone.touch(swipe).ms}", phone.touch(swipe).ms < 120 + at)
+        }
+    }
+
+    @Test fun oneThatIsCalledOffWaitsUntilItIsAlone() {
+        val phone = Phone(checks = true)
+        val swipe = phone.swipe(0, 1000)
+        val press = phone.press(1, 1700)
+        phone.run(150)
+        phone.fingers.take(press)
+        phone.run(600)
+        assertEquals(listOf(Reply.DONE, Reply.STALE), listOf(phone.replies[swipe], phone.replies[press]))
+        assertTrue("the other one notices nothing", phone.touch(swipe).ms in 380..400)
+        assertTrue(phone.touch(press).let { it.cancelled && it.up >= phone.touch(swipe).up && phone.out(300, 1700) in it.points })
+    }
+
+    @Test fun besideOneThatIsHeldItLiftsOutside() {
+        val phone = Phone(checks = true)
+        val held = phone.add(0, 300, 300, binds = 480, open = true)
+        phone.run(600)
+        val press = phone.press(1, 1700)
+        phone.run(100)
+        phone.fingers.take(press)
+        phone.run(150)
+        assertEquals("nobody knows how long that one stays", Reply.STALE, phone.replies[press])
+        phone.checkCalledOff()
+        assertFalse(phone.touch(press).cancelled)
+        assertNull(phone.replies[held])
+    }
+
+    @Test fun aMoveThatIsCutShortIsAnswered() {
+        for (at in 1L..150L) {
+            val phone = Phone()
+            val drag = phone.add(0, 300, 300, open = true)
+            phone.run(60)
+            val there = ArrayList<Boolean>()
+            phone.fingers.move(drag, Leg(300, 700, 120) { there += it }, phone.now)
+            phone.run(at)
+            val done = phone.touch(drag).points.last() == 300 to 700
+            phone.cancel()
+            phone.run(20)
+            assertEquals("$at", listOf(done), there)
+            phone.fingers.move(drag, Leg(300, 900, 120) { there += it }, phone.now)
+            phone.run(20)
+            assertEquals("$at: it is gone", listOf(done, false), there)
+        }
+    }
+
+    @Test fun whoeverIsThroughIsToldAtOnce() {
+        val phone = Phone()
+        phone.swipe(0, 1000)
+        val tap = phone.tap(1, 1700)
+        phone.run(200)
+        val scroll = phone.add(1, 700, 2200, Leg(700, 1900, 130))
+        phone.run(600)
+        // The other half goes on meanwhile, and what it still has to do does not hold up the answer.
+        for (one in listOf(tap, scroll)) assertTrue("${phone.told[one]!! - phone.touch(one).up}", phone.told[one]!! - phone.touch(one).up in 0..4)
+    }
+
+    @Test fun oneThatTurnsRoundIsNeverLost() {
+        // At the end of a slice it can be where it was at the beginning. Android would say nothing of that.
+        for (at in 1L..40L) {
+            val phone = Phone()
+            val finger = phone.add(-1, 500, 600, Leg(500, 600 - at.toInt(), at), Leg(500, 600, at), Leg(500, 640, 40), Leg(500, 600, 40))
+            val other = phone.add(0, 500, 600, Leg(500, 620, at), Leg(500, 600, at), Leg(500, 600, 33), Leg(500, 700, 50), open = true)
+            phone.run(600)
+            assertEquals("$at", Reply.DONE, phone.replies[finger])
+            assertEquals("$at", 500 to 700, phone.touch(other).points.last())
+            // The same after it has been down for a while.
+            phone.fingers.move(other, Leg(500, 720, at), phone.now)
+            phone.fingers.move(other, Leg(500, 700, at), phone.now)
+            phone.fingers.move(other, Leg(500, 700, 33), phone.now)
+            phone.fingers.move(other, Leg(500, 800, 50), phone.now)
+            phone.run(300)
+            assertEquals("$at", 500 to 800, phone.touch(other).points.last())
+            assertFalse("$at", phone.touch(other).cancelled)
+        }
+    }
+
+    @Test fun theEndOfALonePressIsNotSentAhead() {
+        val phone = Phone()
+        val press = phone.press(-1, 600)
+        phone.run(400)
+        // With that, Android would call the finger by another number from then on.
+        assertEquals(0, phone.planned)
+        phone.run(300)
+        assertEquals(Reply.DONE, phone.replies[press])
+        assertTrue("${phone.touch(press).ms}", phone.touch(press).ms in 600..612)
     }
 
     @Test fun oneThatNobodyWantsAnyMoreNeverComes() {
@@ -580,6 +815,38 @@ class FingersTest {
         assertTrue(taps.all { phone.replies[it] == Reply.DONE })
     }
 
+    @Test fun whereNothingCanBeFeltNobodyJoinsAnother() {
+        val phone = Phone(checks = true).apply { covered = true }
+        phone.tap(0, 700)
+        phone.run(4_000)
+        val all = arrayListOf(phone.swipe(0, 1000), phone.swipe(1, 2200))
+        phone.run(1_000)
+        all += phone.swipe(0, 1000)
+        phone.run(100)
+        all += phone.swipe(1, 2200)
+        phone.run(1_000)
+        assertTrue(all.all { phone.replies[it] == Reply.DONE })
+        // Somebody may have left a finger, and two beside it could stop the phone.
+        assertTrue(phone.touches.zipWithNext().all { (a, b) -> b.at >= a.up })
+    }
+
+    @Test fun whereNothingWasEverLeftNobodyHurries() {
+        // The first Android 15 looks like the later ones, and never leaves a finger.
+        val phone = Phone(checks = true, keeps = false)
+        for (round in 1..2) {
+            phone.swipe(0, 1000); phone.swipe(1, 2200)
+            phone.run(300)
+            phone.cancel()
+            val cut = phone.now
+            phone.run(2_900)
+            val soon = phone.mends.any { it in cut..cut + 1_000 }
+            // Once it has shown that it does, there is no time to lose.
+            assertEquals(round == 2, soon)
+            phone.run(6_000)
+            assertTrue(phone.counted.isEmpty() && phone.fingers.through)
+        }
+    }
+
     @Test fun twoFingersThatSomebodyTookAwayLeaveNothing() {
         for (at in 30L..400L step 7) {
             val phone = Phone(checks = true)
@@ -589,6 +856,178 @@ class FingersTest {
             // What is left is only taken away once the user's own swipe is over.
             phone.run(5_000)
             assertTrue("$at", work.all { it in phone.replies } && phone.counted.isEmpty() && phone.fingers.through)
+        }
+    }
+
+    @Test fun whatIsLeftIsGoneBeforeItIsALongPress() {
+        for (busy in listOf(0L, 40L)) for (long in listOf(false, true)) for (at in 1L..560L step 3) {
+            val phone = Phone(checks = true).apply { this.busy = busy }
+            phone.tap(0, 600)
+            phone.run(400)
+            // One is alone, then both are there, then the other one is. Or a second one comes beside the first, with a number that is
+            // two higher.
+            if (long) phone.add(0, 700, 1000, Leg(700, 200, 900), out = phone.out(700, 1000)) else phone.swipe(0, 1000)
+            phone.after(80) { phone.swipe(1, 2200) }
+            if (long) phone.after(90) { phone.swipe(1, 2300) }
+            phone.run(if (long) at + 400 else at)
+            phone.cancel()
+            val cut = phone.now
+            phone.run(106 + 4 * busy)
+            assertTrue("$busy, $at: at first it moves too fast to be lifted", phone.mends.none { it in cut..cut + 45 })
+            assertTrue("$busy, $at: ${phone.strays}", phone.strays.isEmpty())
+            phone.fingers.takeAll()
+            phone.run(500 + 10 * busy)
+            assertTrue("$busy, $at: nor is one in the corner", phone.counted.isEmpty())
+            phone.run(4_000)
+            assertTrue("$busy, $at", phone.fingers.through && phone.counted.isEmpty())
+        }
+    }
+
+    @Test fun aWrongGuessDoesNoHarm() {
+        repeat(1_500) { seed ->
+            val random = Random(seed)
+            val phone = Phone(checks = true)
+            phone.tap(0, 600)
+            phone.run(400)
+            // The numbers are 0, 1 and 2. In every other run the first one and the last one leave at about the same time.
+            val end = if (seed % 2 == 0) random.nextLong(840, 880) else random.nextLong(300, 900)
+            val cut = if (seed % 2 == 0) random.nextLong(840, 880) else random.nextLong(150, 900)
+            phone.add(0, 700, 1000, Leg(700, 200, end), out = phone.out(700, 1000))
+            repeat(2) { phone.after(80) { phone.swipe(1, 2200) } }
+            val late = random.nextLong(1, 90)
+            phone.run(cut - late)
+            // Android is late for a moment, and nobody can know that yet, or that it no longer is. So there may be one where two should
+            // be, or the other way round.
+            phone.hangs = phone.now + random.nextLong(5, 50)
+            phone.run(late)
+            phone.cancel()
+            phone.run(8_000)
+            assertTrue("$seed: ${phone.counted}", phone.counted.isEmpty() && phone.fingers.through)
+        }
+    }
+
+    @Test fun theUsersFingerChangesTheNumbers() {
+        for (late in 9L..43L step 2) {
+            val phone = Phone(checks = true)
+            phone.tap(0, 600)
+            phone.run(300)
+            phone.user()
+            val tap = phone.tap(0, 700)
+            phone.run(late)
+            // Now that finger moves. Android names number 0 then, and ours is not that.
+            phone.cancel()
+            assertEquals(1, phone.touches.count { it.finger === tap })
+            assertEquals("$late", listOf(1), phone.strays)
+            phone.run(130)
+            assertTrue("$late: ${phone.strays}", phone.strays.isEmpty())
+            phone.run(4_000)
+            assertTrue("$late: ${phone.counted}", phone.counted.isEmpty())
+        }
+    }
+
+    @Test fun aCoveredCornerAndACutLeaveNothing() {
+        for (at in 20L..700L step 17) {
+            val phone = Phone(checks = true).apply { covered = true }
+            phone.tap(0, 700)
+            phone.run(4_000)
+            phone.swipe(0, 1000); phone.swipe(1, 2200)
+            phone.run(at)
+            phone.cancel()
+            phone.run(6_000)
+            val tap = phone.tap(1, 1700)
+            phone.run(6_000)
+            assertEquals("$at", Reply.DONE, phone.replies[tap])
+            assertEquals("$at", 45, phone.touch(tap).ms)
+            assertTrue("$at", phone.counted.isEmpty())
+        }
+    }
+
+    @Test fun whatWasBegunIsFinished() {
+        for (at in 30L..200L step 3) {
+            val phone = Phone(checks = true)
+            phone.counted += 7
+            val tap = phone.tap(0, 700)
+            phone.run(at)
+            phone.fingers.take(tap)
+            phone.run(5_000)
+            // To take somebody else's away it puts down one of its own.
+            assertTrue("$at: ${phone.counted}", phone.counted.isEmpty() || phone.counted == setOf(7))
+        }
+    }
+
+    @Test fun aTouchThatNobodyHeardIsLookedInto() {
+        for (hears in listOf(true, false)) {
+            val phone = Phone(checks = true).apply { this.hears = hears }
+            phone.tap(0, 600)
+            phone.run(300)
+            // Somebody else leaves a finger. Android refuses every touch from then on, and reports it as done.
+            phone.counted += 3
+            val lost = phone.tap(0, 700)
+            phone.run(300)
+            assertEquals(Reply.DONE, phone.replies[lost])
+            assertTrue(phone.touches.none { it.finger === lost })
+            val next = phone.tap(0, 800)
+            phone.run(1_000)
+            // Where the pixel has never heard anything, that means nothing.
+            assertEquals(hears, phone.touches.any { it.finger === next })
+        }
+    }
+
+    @Test fun onlyTheTouchThatAsksIsAnAnswer() {
+        val mender = Mender(checks = true, always = true)
+        val asked = mender.next(1_000, idle = true, asks = true)!!
+        mender.report(asked, true, 1_002)
+        // One of its own that came late. It may be there to stay.
+        mender.felt(gone = false)
+        assertNull(mender.next(1_003, idle = true, asks = true))
+        assertTrue(mender.doubt)
+        mender.felt(gone = true)
+        assertNull(mender.next(1_004, idle = true, asks = true))
+        assertFalse(mender.doubt)
+    }
+
+    @Test fun whatTakesOneAwayIsDoneAgainWhenItWasTooSlow() {
+        val mender = Mender(checks = true, always = true)
+        mender.report(mender.next(1_000, idle = true, asks = true)!!, true, 1_002)
+        assertNull(mender.next(1_003, idle = true, asks = true))
+        val now = mender.wake
+        val first = mender.next(now, idle = true, asks = true)!!
+        val wait = first.pieces[0].start
+        assertTrue("Android has to have both before the first one begins", first.leads && wait > 0)
+        // The call has taken longer than that. Somebody could have come in between.
+        val second = mender.next(now + wait, idle = false, asks = true)!!
+        assertNull(mender.next(now + wait, idle = false, asks = true))
+        assertTrue(mender.report(first, true, now + wait + 2))
+        val end = mender.next(now + wait + 2, idle = false, asks = true)!!
+        assertTrue(end.ends)
+        assertTrue(mender.report(second, false, now + 20) && mender.report(end, false, now + 20))
+        val again = mender.next(now + 20, idle = true, asks = true)!!
+        assertEquals("the same once more, with more time", 4 * wait, again.pieces[0].start)
+        assertEquals(second.pieces.size, mender.next(now + 20, idle = false, asks = true)!!.pieces.size)
+        // Now somebody has come in between. Two fingers beside one that is still there could stop the phone, so it starts anew.
+        assertFalse(mender.report(again, false, now + 25))
+        assertEquals(1, mender.next(now + 25, idle = true, asks = true)!!.pieces.single().way.last().at)
+    }
+
+    @Test fun whateverHappensNothingIsLeft() {
+        repeat(80) { seed ->
+            val random = Random(seed)
+            val phone = Phone(checks = true, keeps = seed % 5 > 0).apply { hears = seed % 2 == 0; covered = seed % 7 == 6 }
+            val all = ArrayList<Finger>()
+            repeat(40) {
+                val lane = if (random.nextInt(8) == 0) -1 else random.nextInt(2)
+                val y = (if (lane == 1) 2100 else 900) + random.nextInt(100)
+                all += when (random.nextInt(4)) { 0 -> phone.tap(lane, y); 1 -> phone.tap(lane, y, twice = true); 2 -> phone.press(lane, y); else -> phone.swipe(lane, y) }
+                if (random.nextInt(9) == 0) phone.fingers.take(all.random(random))
+                phone.busy = if (random.nextInt(4) == 0) random.nextLong(0, 60) else 0
+                phone.run(random.nextLong(0, 250))
+                if (random.nextInt(12) == 0) { if (random.nextBoolean()) phone.user() else phone.cancel() }
+            }
+            phone.busy = 0
+            phone.run(30_000)
+            phone.checkCalledOff("$seed")
+            assertTrue("$seed", phone.fingers.idle && all.all { it in phone.replies })
+            assertTrue("$seed: ${phone.counted}", phone.counted.isEmpty())
         }
     }
 
@@ -616,6 +1055,7 @@ class FingersTest {
             }
             phone.run(25_000)
             phone.checkFocus("$seed")
+            phone.checkCalledOff("$seed")
             assertTrue("$seed", phone.fingers.idle && all.all { it in phone.replies } && phone.counted.isEmpty())
             assertEquals("$seed", 0, phone.losses)
             // In one half there is never more than one.
