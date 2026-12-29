@@ -144,7 +144,7 @@ export function desktopCommand(command, cursor, frame) {
 // plan(ready, fresh, along): which steps can go on beside others and which belong together, missed(): one that needs both
 // halves was left out, and lifted(half): when the finger that is held there has gone.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
-  let lastBatch, serial = 0, busy = false, revision = 0;
+  let lastBatch, serial = 0, busy = 0, revision = 0;
   let tail, waiting = 0;
   const deferredReports = [];
   const checks = new Set();
@@ -167,11 +167,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     // steering, a window change, a safety hold or a temporary link loss.
     for (const id of pending.keys()) pending.set(id, null);
   }
+  const aside = new Set(['computer.click','computer.double_click','computer.scroll','computer.text','computer.press','computer.hotkey',
+    'computer.label','computer.ink','computer.annotations.clear']);
   // A cancelled or skipped transition must not turn a drag into a stationary
   // long press, or leave Command down for an unrelated letter.
   function breaksSequence(type) {
-    // In order, an earlier command has already run or is still ahead of this one.
-    if (inOrder) return Boolean(holding());
+    // In order, an earlier command has already run or is still ahead of this one. A click or words that never came say
+    // nothing about a finger that is down. They may have been for the other half of the screen.
+    if (inOrder) return holding() === 'editing' || holding() === 'held' && !aside.has(type);
     if (!type || ['computer.move','computer.drag','computer.release'].includes(type)) return true;
     if (!['computer.hold','computer.press','computer.hotkey','computer.sleep'].includes(type)) return false;
     return holding() === 'editing' || tail?.kind === 'editing' || queuedHolds.size > 0;
@@ -222,7 +225,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       const previous = pending.get(id);
       const stamp = update.input_video_capture_ntp_ms ?? previous?.stamp;
       if (op === 'cancelled') {
-        if (breaksSequence(previous?.type)) interrupt();
+        // What was called off before is no news.
+        if (!(inOrder && previous === null) && breaksSequence(previous?.type)) interrupt();
         pending.delete(id);
         completed.set(id);
         return;
@@ -232,7 +236,9 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         if (op !== 'ready') throw Error('Invalid command update');
         pending.delete(id);
         completed.set(id);
-        ready.push({id});
+        // It was called off while it was being written. What follows it in this message builds on it.
+        if (inOrder) ready.broken = true;
+        ready.push({id, lost:ready.broken});
         return;
       }
       if (op === 'begin' && previous === undefined) {
@@ -259,9 +265,11 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (!command || (previous?.type !== undefined && previous.type !== command.type) ||
           (previous?.text && !['computer.text','computer.label','computer.ink'].includes(command.type))) throw Error('Missing or conflicting command');
       completed.set(id);
+      if (ready.broken && !terminal) { ready.push({id, lost:true}); return; }
       if (command.type === 'computer.hold') queuedHolds.add(id);
       ready.push({id, command, stamp, terminal});
-      return terminal && (command.type === 'computer.hangup' || !endVoiceTurn);
+      // A phone may refuse to hang up, and then it answers for the rest as well.
+      return terminal && (command.type === 'computer.hangup' ? !inOrder : !endVoiceTurn);
     }
   }
   // The peer can split a gesture or edit between batches while Android
@@ -301,8 +309,9 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   }
   // The halves of a split screen are two places to work. A step in one half waits only for the steps before it
   // there. A step that needs the whole phone, like a search for an app, waits for both halves, and both wait for it.
-  const halves = [{revision:0}, {revision:0}];
-  let spreading = 0;
+  const halves = [{}, {}];
+  // The steps of both that have not begun, in the order they were sent.
+  const line = new Set();
   // Every touch takes the keys to its half. So while one half has pressed a field and still types there, the other one
   // touches nothing new. It may move its pointer, wait and speak.
   let typing;
@@ -330,31 +339,41 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     slot.send = send;
     while (outbox[0]?.send) outbox.shift().send();
   }
-  /** Something in one half did not work out. What was still to come there may have built on it. */
-  function lapse(half) { halves[half].revision++; }
+  /** Something in one half did not work out. What was still to come there may have built on it. A step that needs both
+   * halves is left out then, and what comes after that one may have built on it in either half. */
+  function lapse(half) { leaveOut(line, new Set([half])); }
+  function leaveOut(steps, lost) {
+    for (const step of steps) if (step.own.some(n => lost.has(n))) {
+      step.off = true;
+      if (!step.light) for (const n of step.own) lost.add(n);
+    }
+  }
   async function spread(ready, plan, report, started) {
     const prior = tail;
     if (prior?.kind !== 'halves') for (const half of halves) { half.end = prior?.promise; half.tap = undefined; }
     const current = {kind:'halves', ...Promise.withResolvers()};
     tail = current;
-    busy = true;
-    spreading++;
+    busy++;
     waiting += ready.length;
-    const jobs = ready.map(({id, command, stamp, senseless, again}, i) => {
-      const {half, place, after, act} = plan.steps[i];
-      if (again) {
-        const before = completed.get(id);
-        if (before) report(before, false);
-        return;
-      }
-      const own = half === undefined ? halves : [halves[half]];
-      const before = (after ? halves : own).map(h => h.end), known = own.map(h => h.revision);
+    plan.steps.forEach(step => { step.own = step.half === undefined ? [0, 1] : [step.half]; });
+    // A refusal that waits for its turn to be told is not known to whoever has sent these.
+    leaveOut(plan.steps, new Set(outbox.flatMap(slot => slot.no && slot.at === revision ? slot.no : [])));
+    const jobs = ready.map(({id, command, stamp, senseless, again, lost}, i) => {
+      const step = plan.steps[i], {half, place, after, act} = step;
       const slot = {};
       outbox.push(slot);
-      const fresh = () => started === revision && own.every((h, n) => h.revision === known[n]);
+      if (again) {
+        answer(slot, () => { const before = completed.get(id); if (before) report(before, false); });
+        return;
+      }
+      const own = step.own.map(n => halves[n]);
+      const before = (after ? halves : own).map(h => h.end);
+      const fresh = () => started === revision && !step.off;
+      line.add(step);
       const job = (async () => {
         await Promise.all(before);
         if (act && !act.begun && fresh()) await begin(act);
+        line.delete(step);
         let status = 'skipped', code = 'stale_context';
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         if (senseless) { interrupt(); status = 'failed'; code = undefined; }
@@ -363,11 +382,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           // The second of two quick clicks needs both halves when text comes after it.
           const tap = own.map(h => h.tap).find(tap => tap && (own.length === 1 || tap.origin?.x === place?.x && tap.origin?.y === place?.y));
           for (const h of own) h.tap = undefined;
+          step.begun = true;
           const result = await execute(command, ++serial, stamp, tap, {half, ...place});
           for (const h of own) h.tap = result.tap;
           if (result.invalid) { status = 'failed'; code = result.code; }
           else if (!result.interrupted) status = 'succeeded';
-        } else if (own.length > 1) manners.missed?.();
+        } else if (lost || command && own.length > 1 && !step.light) manners.missed?.();
+        step.over = true;
+        if (status !== 'succeeded' && !step.light) { slot.no = step.own; slot.at = started; }
         const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
         completed.set(id, result);
         answer(slot, () => report(result, false));
@@ -381,12 +403,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       // Whoever comes next waits for this and for everything that was already running.
       if (prior?.kind === 'halves') await prior.promise;
       waiting -= ready.length;
-      if (!--spreading) {
-        busy = false;
-        for (const send of deferredReports.splice(0)) send();
-      }
+      if (!--busy) for (const send of deferredReports.splice(0)) send();
       if (tail === current) tail = undefined;
-      plan.arrive();
       current.resolve();
     }
   }
@@ -431,13 +449,23 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     const started = skip ? -1 : revision;
     const ready = collect(updates, skip);
     const kind = continuation(ready);
-    if (!kind) return deliver(ready, report, started);
-    if (waiting + ready.length > 128) {
+    if (!kind) {
+      if (!inOrder || busy || !ready.some(entry => entry.command && !entry.terminal)) return deliver(ready, report, started);
+      // A stop never waits, but whoever comes next waits for the steps before it in this message.
+      const current = {kind:'turn', ...Promise.withResolvers()};
+      tail = current;
+      try { return await deliver(ready, report, started); }
+      finally { if (tail === current) tail = undefined; current.resolve(); }
+    }
+    if (waiting + ready.length > (inOrder ? 1024 : 128)) {
       if (!inOrder) throw Error('Too many pending command updates');
+      // Nobody has looked at the screen for all of these. What is left out here, later ones may build on.
+      manners.note?.('full');
+      interrupt();
       return deliver(ready, report, -1);
     }
-    const plan = inOrder && report ? manners.plan?.(ready, !tail, tail?.kind === 'halves') : undefined;
-    if (plan) return spread(ready, plan, report, started);
+    const plan = inOrder && report && started === revision ? manners.plan?.(ready, !tail, tail?.kind === 'halves') : undefined;
+    if (plan && !plan.alone) return spread(ready, plan, report, started);
     waiting += ready.length;
     const prior = tail;
     const current = {kind, ...Promise.withResolvers()};
@@ -446,19 +474,21 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (prior) await prior.promise;
       // deliver checks the original revision and the adapter revalidates
       // the picture before sending anything to Home.
-      return await deliver(ready, report, started);
+      return await deliver(ready, report, started, inOrder);
     } catch (error) {
       interrupt();
       throw error;
     } finally {
+      for (const step of plan?.steps ?? []) step.over = true;
       waiting -= ready.length;
       if (tail === current) tail = undefined;
       current.resolve();
     }
   }
-  async function deliver(ready, report, started) {
-    const occupied = busy;
-    busy = true;
+  async function deliver(ready, report, started, waited = false) {
+    // Whoever has waited for everything before is alone, even if a message after it has signed up already.
+    const occupied = !waited && busy > 0;
+    busy++;
     const results = [];
     const wheel = new Set();
     // Only consecutive ready commands in this delivery can form a double tap.
@@ -472,7 +502,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       else if (occupied && !terminal) {
         // Keep unrelated input out of the gesture. Don't report a skipped
         // command ahead of the gesture still being dispatched.
-        if (deferredReports.length >= 128) throw Error('Command session limit reached');
+        if (deferredReports.length >= 128 && !inOrder) throw Error('Command session limit reached');
         deferredReports.push(() => report(result, false));
       } else report(result, terminal);
     }
@@ -485,7 +515,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       finally { await released; }
     }
     try {
-      for (const {id, command, stamp, terminal, senseless, again} of ready) {
+      for (const {id, command, stamp, terminal, senseless, again, lost} of ready) {
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         const previousTap = tap;
         tap = undefined;
@@ -506,6 +536,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
           continue;
         }
         if (!command || (started !== revision && !terminal)) {
+          if (lost) manners.missed?.();
           acknowledge(id, 'skipped');
           continue;
         }
@@ -520,6 +551,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         }
         if (command.type === 'computer.hangup' && manners.mayHangUp?.() === false) {
           acknowledge(id, 'failed', false, 'execution_failed');
+          started = -1; // Whoever hangs up expects nothing after it.
           continue;
         }
         if (terminal) { await finish(id); break; }
@@ -542,10 +574,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       // Only the line-based local viewer needs a batch return value.
       if (!report) return {type:'computer.command.results', results, held_modifiers:[]};
     } finally {
-      if (!occupied) {
-        busy = false;
-        for (const send of deferredReports.splice(0)) send();
-      }
+      if (!--busy) for (const send of deferredReports.splice(0)) send();
     }
   }
   return {receive, interrupt, lapse, get paused() { return checks.size > 0; },

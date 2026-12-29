@@ -133,6 +133,9 @@ test('nobody is cut off by a hang-up right after a question', async t => {
   const ask = value => ({type:'computer.ink', tool:'text1', points:['5,5'], text:value});
   assert.deepEqual(await send(33, ask('[help] Which one?'), {type:'computer.hangup'}), ['succeeded', 'failed:execution_failed']);
   assert.equal(calls[0].text, 'Which one?');
+  // Nothing was to come after it, but every command gets its answer.
+  assert.deepEqual(await send(33, {type:'computer.hangup'}, move(5, 5), click), ['failed:execution_failed', 'skipped:stale_context', 'skipped:stale_context']);
+  assert.equal(calls.length, 1);
   t.mock.timers.tick(4_000); // Long enough to have heard an answer.
   assert.deepEqual(await send(33, {type:'computer.hangup'}), ['succeeded']);
   const done = await phone();

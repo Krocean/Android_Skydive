@@ -16,20 +16,25 @@ async function phone({panes = [[0, 0, 960, 1030], [0, 1050, 960, 2080]], hold = 
   }, undefined, {sessionId:'t'}, error => { throw error; }, false, undefined, undefined, text => { told.push(text); return takes; });
   const look = async () => { stamp += 33; await stream.next({video:true}); return stamp; };
   const results = [];
+  // A command, or a whole update with its own id.
   const at = (picture, ...commands) => stream.receive({type:'computer.commands', batch_seq:batch++, updates:commands.map(command =>
-    ({op:'ready', command_id:`c${++serial}`, input_video_capture_ntp_ms:picture, command}))}, r => results.push(r.command_id + ' ' + r.status));
+    command.op ? command : {op:'ready', command_id:`c${++serial}`, input_video_capture_ntp_ms:picture, command})}, r => results.push(r.command_id + ' ' + r.status));
   const send = Object.assign((...commands) => at(stamp, ...commands), {at});
   const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)); };
   await look();
-  return {stream, calls, open, results, look, send, settle, told, stamp:() => stamp, split:next => { panes = next; }, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y])};
+  return {stream, calls, open, results, look, send, settle, told, stamp:() => stamp, split:next => { panes = next; }, presses:() => calls.filter(c => c.method === 'click').map(c => [c.x, c.y]),
+    typed:() => calls.filter(c => c.method === 'type_text')};
 }
 const move = (x, y) => ({type:'computer.move', x:{absolute:x}, y:{absolute:y}});
 const nudge = (x, y) => ({type:'computer.move', x:{relative:x}, y:{relative:y}});
 const click = {type:'computer.click', button:'left'};
 const text = value => ({type:'computer.text', text:value});
 const press = key => ({type:'computer.press', key});
+const stop = {type:'computer.stop'};
 const above = 100, below = 1500;
 const label = value => ({type:'computer.label', text:value});
+const refuse = x => (method, p) => !(method === 'click' && p.x === x);
+const named = (x, y) => ({...click, x:{absolute:x}, y:{absolute:y}});
 const both = [[0, 0, 960, 1030], [0, 1050, 960, 2080]];
 
 test('one half does not wait for the other', async () => {
@@ -91,6 +96,50 @@ test('text is not typed after a refusal in its half', async () => {
   }
 });
 
+test('a question that was left out keeps back what waits for its answer', async () => {
+  const {send, calls, presses} = await phone({answer:refuse(10)});
+  await send(move(10, above), click, move(20, below), {type:'computer.confirm', text:'Send it?'}, click);
+  assert.equal(calls.filter(c => c.method === 'skydive_confirm').length, 0);
+  assert.deepEqual(presses(), [[10, above]]);
+});
+
+test('nothing is sent when the text before it was left out', async () => {
+  const {send, presses, typed} = await phone({answer:refuse(10)});
+  await send(move(10, above), click, move(20, below), click, text('Hello'), move(900, below), click);
+  assert.equal(presses().filter(([x]) => x === 900).length, typed().length);
+  // A picture that nobody knows leaves the text out for certain.
+  const {send:again, presses:pressed, typed:written} = await phone();
+  await again(move(20, below), click, {op:'ready', command_id:'text', input_video_capture_ntp_ms:1, command:text('Hello')}, move(900, below), click);
+  assert.deepEqual([pressed(), written()], [[[20, below]], []]);
+});
+
+test('a half stays closed until the model can know of the refusal', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.x === 10, answer:refuse(20)});
+  const done = send(move(10, above), click, move(20, below), click);
+  await settle();
+  // The answer waits for its turn.
+  assert.deepEqual(results, ['c1 succeeded']);
+  const more = send(move(900, below), click);
+  await settle();
+  open.shift().end();
+  await Promise.all([done, more]);
+  assert.deepEqual(presses(), [[10, above], [20, below]]);
+  // Now it does know.
+  await send(move(900, below), click);
+  assert.deepEqual(presses().at(-1), [900, below]);
+});
+
+test('a late no from before a stop keeps nothing back that came after it', async () => {
+  const {send, open, settle, results, presses} = await phone({hold:(method, p) => method === 'click' && p.x === 10, answer:refuse(10)});
+  const done = send(move(10, above), click);
+  await settle();
+  const end = send(stop), more = send(move(20, above), click);
+  await settle();
+  open.shift().end();
+  await Promise.all([done, end, more]);
+  assert.deepEqual(presses().at(-1), [20, above], results.join(', '));
+});
+
 // What reached the phone, with the half it was for.
 const work = calls => calls.filter(c => c.method !== 'skydive_cursor').map(c => (c.phase ?? c.text ?? c.key ?? {click:'click', skydive_scroll:'scroll'}[c.method]) + ' ' + ((c.y ?? c.py) < 1030 ? 'above' : 'below'));
 
@@ -130,6 +179,35 @@ test('text waits for a finger that is still down in the other half', async () =>
   assert.deepEqual(work(calls).slice(2), ['up below', 'click above', 'hello above', 'scroll below']);
   open.shift().end();
   await done;
+});
+
+test('nobody touches the other half while something is scrolled between a press and its text', async () => {
+  const {send, calls} = await phone();
+  await send(move(10, above), click, {type:'computer.scroll', dx:0, dy:300}, text('hello'), move(20, below), click);
+  assert.deepEqual(work(calls), ['click above', 'scroll above', 'hello above', 'click below']);
+});
+
+test('text for a field that was not pressed waits for both halves', async () => {
+  let n = 0;
+  const {send, settle, calls, open} = await phone({answer:method => !(method === 'click' && ++n === 1), hold:method => method === 'type_text'});
+  await send(move(10, below), click);
+  const sent = send(text('hello'), click, move(110, above));
+  await settle();
+  // Nobody knows which half it is for.
+  assert.equal(calls.at(-1).method, 'type_text');
+  open.shift().end();
+  await sent;
+  assert.deepEqual(calls.slice(-2).map(c => c.method).sort(), ['click', 'skydive_cursor']);
+});
+
+test('text that is sent again goes to the half that was pressed last', async () => {
+  let ready = false;
+  const {send, typed} = await phone({answer:method => method !== 'type_text' || ready});
+  await send(move(20, below), click);
+  await send(move(10, above), click, text('hello'));
+  ready = true;
+  await send(text('hello'));
+  assert.deepEqual(typed().map(c => [c.px, c.py]), [[10, above], [10, above]]);
 });
 
 test('text in both halves goes in one after the other', async () => {
@@ -233,6 +311,173 @@ test('the pointer is followed in the order of the steps', async () => {
   assert.deepEqual(presses().at(-1), [30, below + 5]);
 });
 
+test('a click does not go where the pointer never got', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:method => method === 'type_text', answer:(method, p) => !(method === 'skydive_cursor' && p.x === 10)});
+  // The text is for the lower half, and is still being typed when the model hears that the pointer is not in the upper one.
+  const done = send(move(20, below), click, move(10, above), text('hello'));
+  await settle();
+  assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 skipped']);
+  const more = send(click);
+  await settle();
+  open.shift().end();
+  await Promise.all([done, more]);
+  assert.deepEqual(presses(), [[20, below], [20, below]]);
+});
+
+test('a distance into the other half is not taken from a place that was never reached', async () => {
+  const {send, open, settle, calls, presses, results} = await phone({hold:(method, p) => method === 'skydive_cursor' && p.x === 25, answer:(method, p) => p.x !== 25});
+  const done = send(move(20, below), nudge(5, 0), nudge(5, above - below), click);
+  await settle();
+  assert.equal(calls.length, 2);
+  open.shift().end();
+  await done;
+  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 skipped', 'c4 skipped']);
+  await send(nudge(6, above - below), click);
+  assert.deepEqual(presses(), [[26, above]]);
+});
+
+test('what comes after a stop starts from where the pointer has got to', async () => {
+  for (const there of [true, false]) {
+    const {send, open, settle, presses} = await phone({hold:(method, p) => method === 'skydive_cursor' && p.x === 20, answer:(method, p) => there || p.x !== 20});
+    await send(move(10, above), click);
+    const done = send(move(20, below));
+    await settle();
+    const end = send(stop), more = send(click, move(30, above), nudge(5, 0), click);
+    await settle();
+    assert.equal(presses().length, 1);
+    open.shift().end();
+    await Promise.all([done, end, more]);
+    assert.deepEqual(presses().slice(1), [there ? [20, below] : [10, above], [35, above]]);
+  }
+});
+
+test('a scroll without a pointer does not bring one to the middle', async () => {
+  for (const panes of [both, null]) {
+    const {send, calls, results} = await phone({panes});
+    await send({type:'computer.scroll', dx:0, dy:300}, click);
+    assert.deepEqual(calls.map(c => [c.method, c.x, c.y]), [['skydive_scroll', 480, 1040]]);
+    assert.deepEqual(results, ['c1 succeeded', 'c2 failed']);
+  }
+});
+
+test('the pointer stays where the last move brought it when a later step makes no sense', async () => {
+  const {send, presses} = await phone();
+  await send(move(10, above), click);
+  await send(move(20, below), {type:'computer.nonsense'});
+  await send(click);
+  assert.deepEqual(presses().at(-1), [20, below]);
+});
+
+test('a place from before the user took the phone is forgotten while a click is still under way', async () => {
+  const {stream, send, open, look, settle, presses, typed} = await phone({hold:method => method === 'click'});
+  const done = send(move(10, above), click);
+  await settle();
+  stream.redirect({forgetPictures:true});
+  await look();
+  const more = send(click, text('secret'));
+  await settle();
+  open.shift().end();
+  await Promise.all([done, more]);
+  assert.deepEqual([presses().length, typed().length], [1, 0]);
+});
+
+test('clicks that name their places are each made there', async () => {
+  for (const panes of [both, null]) {
+    const {send, presses} = await phone({panes});
+    await send(named(10, above), named(200, above));
+    assert.deepEqual(presses(), [[10, above], [200, above]]);
+    await send(move(10, above), {...named(20, below), type:'computer.double_click'});
+    assert.deepEqual(presses().at(-1), [20, below]);
+  }
+  for (const places of [[[10, below], [60, below]], [[10, below], [10, below]]]) {
+    const {send, presses, typed} = await phone();
+    await send(...places.map(([x, y]) => named(x, y)), text('hello'));
+    assert.deepEqual(presses(), places);
+    assert.deepEqual(typed().map(c => [c.px, c.py]), [places[1]]);
+  }
+});
+
+test('a click without a picture is refused and the call goes on', async () => {
+  for (const panes of [both, null]) {
+    const {send, results} = await phone({panes});
+    await send({op:'ready', command_id:'click', command:click});
+    await send(move(10, above), click);
+    assert.deepEqual(results.map(r => r.endsWith('succeeded')), [false, true, true]);
+  }
+});
+
+test('nothing is built on a click that was called off while it was being written', async () => {
+  for (const panes of [both, null]) {
+    const {send, open, settle, typed, stamp} = await phone({panes, hold:method => method === 'click', answer:refuse(10)});
+    const done = send(move(10, above), click);
+    await settle();
+    const update = op => ({op, command_id:'late', input_video_capture_ntp_ms:stamp(), ...(op === 'begin' ? {command_type:click.type} : {command:click})});
+    await send(update('begin'));
+    open.shift().end();
+    await done;
+    const more = send(update('ready'), text('hello'));
+    await settle();
+    open.shift()?.end();
+    await more;
+    assert.equal(typed().length, 0);
+  }
+});
+
+test('a command that comes twice is answered in its turn', async () => {
+  const {send, open, settle, results, stamp} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const one = (command_id, command) => ({op:'ready', command_id, input_video_capture_ntp_ms:stamp(), command});
+  await send(one('a', move(20, below)));
+  const done = send(one('b', move(10, above)), one('c', click), one('a', move(20, below)));
+  await settle();
+  open.shift().end();
+  await done;
+  assert.deepEqual(results, ['a succeeded', 'b succeeded', 'c succeeded', 'a succeeded']);
+});
+
+test('steps and a stop in one message leave the call alive', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:method => method === 'click'});
+  const done = send(move(10, above), click, stop);
+  await settle();
+  const more = send(text('x'), move(20, below), click);
+  await settle();
+  open.shift().end();
+  await Promise.all([done, more]);
+  // The stop has called off what came before it was carried out.
+  assert.deepEqual(results.map(r => r.split(' ')[1]), [...Array(3).fill('succeeded'), ...Array(3).fill('skipped')]);
+  const last = send(move(20, below), click);
+  await settle();
+  open.shift().end();
+  await last;
+  assert.deepEqual(presses(), [[10, above], [20, below]]);
+});
+
+test('a long plan for both halves is carried out to its end', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const done = send(move(10, above), click);
+  await settle();
+  const more = send(...Array.from({length:200}, (_, i) => [move(20 + i, i % 2 ? below : above), click]).flat());
+  await settle();
+  assert.equal(presses().length, 101);
+  open.shift().end();
+  await Promise.all([done, more]);
+  assert.equal(presses().length, 201);
+  assert.ok(results.length === 402 && results.every(r => r.endsWith('succeeded')));
+});
+
+test('a plan that nobody can have thought through is called off, and the call goes on', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const done = send(move(10, above), click, move(11, above), click);
+  await settle();
+  const more = send(...Array(1024).fill(move(20, below)));
+  await settle();
+  open.shift().end();
+  await Promise.all([done, more]);
+  assert.deepEqual(presses(), [[10, above]]);
+  assert.deepEqual([results.length, results.filter(r => r.endsWith('skipped')).length], [1028, 1026]);
+  await send(move(30, below), click);
+  assert.deepEqual(presses().at(-1), [30, below]);
+});
+
 const drag = {type:'computer.drag'}, release = {type:'computer.release'};
 const fingers = calls => calls.filter(c => ['drag', 'click', 'skydive_scroll'].includes(c.method)).map(c => c.phase ?? c.method);
 
@@ -312,6 +557,62 @@ test('a question in the middle of a drag leaves the finger where it is', async (
     else await Promise.all(steps.map(step => send(step)));
     assert.deepEqual(calls.filter(c => c.method === 'drag').map(c => c.phase), ['down', 'move', 'up']);
     assert.deepEqual(results.map(r => r.split(' ')[1]), [...Array(6).fill('succeeded'), 'failed', 'succeeded', 'succeeded']);
+  }
+});
+
+test('a step that changes nothing leaves a finger where it is', async () => {
+  for (const step of [{type:'computer.annotations.clear'}, {type:'computer.inspect'}, label('This one?')]) {
+    const {send, calls} = await phone();
+    await send(move(10, above), drag, step, move(30, above), release);
+    assert.deepEqual(fingers(calls), ['down', 'move', 'up'], step.type);
+  }
+});
+
+test('a click that the model takes back leaves the finger in the other half alone', async () => {
+  for (const [type, stays] of [['computer.click', true], ['computer.release', false], [undefined, false]]) {
+    const {send, calls, stamp} = await phone();
+    await send(move(20, below), drag, move(20, below - 200));
+    await send({op:'begin', command_id:'back', command_type:type, input_video_capture_ntp_ms:stamp()});
+    await send({op:'cancelled', command_id:'back'});
+    await send(release);
+    assert.deepEqual(fingers(calls), ['down', 'move', stays ? 'up' : 'cancel']);
+  }
+});
+
+test('no second finger goes down while one has the whole screen', async () => {
+  const {stream, send, calls, presses} = await phone();
+  await send(move(10, above), drag);
+  await send(move(20, below), drag, move(30, below), release);
+  const [first, second] = calls.filter(c => c.phase === 'down').map(c => c.gesture_id);
+  const place = test => calls.findIndex(test);
+  assert.ok(second === undefined || place(c => c.gesture_id === first && ['up', 'cancel'].includes(c.phase)) < place(c => c.gesture_id === second));
+  await send(move(40, below), click);
+  assert.deepEqual(presses().at(-1), [40, below]);
+  await stream.stop();
+});
+
+test('a drag that lost its finger is not called done', async () => {
+  const {stream, send, calls, results, stamp} = await phone();
+  await send({op:'begin', command_id:'old', command_type:click.type, input_video_capture_ntp_ms:stamp()});
+  stream.redirect();
+  await send(move(10, above), drag);
+  await send(move(20, above), {op:'ready', command_id:'old', input_video_capture_ntp_ms:stamp(), command:click}, move(30, above), release);
+  assert.deepEqual(fingers(calls), ['down', 'move', 'cancel']);
+  assert.deepEqual(results.slice(-3), ['old skipped', 'c4 skipped', 'c5 skipped']);
+});
+
+test('nonsense in the middle of a drag does not hold up both halves until the finger is lost', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const nowhere = {op:'ready', command_id:'up', command:release};
+  for (const [first, ...rest] of [[[10, below], move(20, above), drag, click, move(60, 300), release, press('Escape')], [[10, above], move(20, below), drag, nowhere]]) {
+    const {send, settle, calls, typed} = await phone();
+    let over = false;
+    send(move(...first), {type:'computer.sleep', ms:100}, click, text('hello'), ...rest).then(() => { over = true; });
+    await settle();
+    for (let n = 0; n < 5; n++) { t.mock.timers.tick(100); await settle(); }
+    assert.ok(over);
+    assert.equal(calls.filter(c => c.phase === 'down').length, calls.filter(c => ['up', 'cancel'].includes(c.phase)).length);
+    assert.equal(typed().length, 1);
   }
 });
 
@@ -443,6 +744,22 @@ test('words go along with the half they are about', async () => {
   open.shift().end();
   await done;
   assert.deepEqual(said(), [['Writing it down', below], ['Maps is open', above]]);
+});
+
+test('a drawing goes along with the half it is in', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const pen = (...points) => ({type:'computer.ink', tool:'pen', points}), drawn = () => calls.filter(c => c.method === 'skydive_ink').map(c => c.xy?.[1] ?? 'clear');
+  // The pointer is in the upper half all the time.
+  const done = send(move(10, above), click, pen('5,1500', '9,1510'), pen('5,200'), pen('5,1600'), click, pen('5,300', '5,1700'), {type:'computer.annotations.clear'}, pen('5,1800'));
+  await settle();
+  assert.deepEqual(drawn(), [1500, 1600]);
+  open.shift().end();
+  await settle();
+  assert.deepEqual(drawn(), [1500, 1600, 200]);
+  open.shift().end();
+  await done;
+  // One across both halves waits for both, and nothing is wiped away before its time.
+  assert.deepEqual(drawn(), [1500, 1600, 200, 300, 'clear', 1800]);
 });
 
 test('a question comes after everything before it', async () => {
