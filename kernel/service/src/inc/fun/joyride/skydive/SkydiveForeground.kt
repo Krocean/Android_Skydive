@@ -41,6 +41,7 @@ class SkydiveForeground : android.app.Service() {
         /** A touch lasts about 45 ms. The picture after it shows what it did. */
         private const val SHOW_MS = 70L
         private const val WATCH_MS = 250L
+        private const val PARKED_MS = 250L
         private const val LATE_MS = 600L
         // The service does not say that the model is thinking. After a step it usually is.
         private const val WORKING_MS = 6_000L
@@ -191,8 +192,9 @@ class SkydiveForeground : android.app.Service() {
                 override fun mute(value: Boolean) = setMicrophoneMuted(value)
                 override fun stop() = end()
             })
-            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), { divided }) { interruptInput() }
-                .also { controls!!.met = it::met; controls!!.felt = it::felt; controls!!.heard = it::heard; controls!!.lingers = true }
+            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), { divided },
+                { ax.pair && scene?.target?.let { it.keyboard == null && !it.torn } == true }) { interruptInput() }
+                .also { controls!!.met = it::met; controls!!.felt = it::felt; controls!!.heard = it::heard; controls!!.park.told = it::parked; controls!!.lingers = true }
             controls!!.finder.opens(scope, places)
             controls!!.sight = { shots.latest?.grid }
             MainActivity.update(getString(R.string.connecting))
@@ -419,9 +421,10 @@ class SkydiveForeground : android.app.Service() {
             if (ax.barred) ax.unhush() // A password is for the user to type.
             // Android announces a dark screen only after it has faded out.
             if (!sight.awake) return end(getString(R.string.end_locked))
-            // The event that ends this can come before the new window has a tree. Do not wait for another.
+            // The event that ends this can come before the new window has a tree. Do not wait for another. Where the focus was
+            // only parked both have one.
             main.removeCallbacks(lookAgain)
-            main.postDelayed(lookAgain, if (now() - lostAt < 3_000) 60L else 500L)
+            main.postDelayed(lookAgain, if (ax.parked) PARKED_MS else if (now() - lostAt < 3_000) 60L else 500L)
             return
         }
         lostAt = 0
@@ -550,6 +553,7 @@ class SkydiveForeground : android.app.Service() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
         when (method) {
             "skydive_look" -> { peer?.refresh(); return }
+            "skydive_more" -> { rolling.getOrNull(p.optInt("half", -1))?.goesOn(); return done(true) }
             "skydive_restyle" -> return done(if (controls?.restyle(p.optString("text")) == true) true else Reply.FAILED.wire)
             "skydive_confirm" -> {
                 if (p.optBoolean("cancel")) { controls?.withdraw(); return }
@@ -583,6 +587,7 @@ class SkydiveForeground : android.app.Service() {
                     Log.w("Joyride", "$method failed: " + e.javaClass.simpleName)
                     Reply.FAILED
                 }
+            glance.coming?.over(reply == Reply.DONE)
             if (reply != Reply.DONE) CallRecord.add("$method ${reply.name.lowercase()}, spot ${glance.spot?.name?.lowercase()}, ${now() - inputEnd} ms after input")
             done(reply.wire)
         }
@@ -605,14 +610,19 @@ class SkydiveForeground : android.app.Service() {
     private var floor: Int? = null
     private val telling = Runnable { controls?.announce(said, shots.latest?.grid, floor) }
 
-    /** What the place looked like when one step came to it. */
-    private class Glance { var spot: Spot? = null }
+    /** The last scroll of each half. */
+    private val rolling = arrayOfNulls<SkydiveGesture.Coming>(2)
+    /** What the place looked like when one step came to it, and what has announced a scroll. */
+    private class Glance { var spot: Spot? = null; var coming: SkydiveGesture.Coming? = null }
 
     private suspend fun perform(method: String, p: JSONObject, glance: Glance): Reply {
         if (w == 0) return Reply.STALE
         val at = if (p.has("x")) onScreen(p.getDouble("x"), p.getDouble("y")) else null
         if (at != null) main.removeCallbacks(pointing[hand(at)])
         val seen = scenes[p.optLong("input_window", -1)] ?: return Reply.STALE
+        if (method == "skydive_scroll" && at != null) glance.coming = seen.target.side(at.x, at.y).let { side ->
+            gesture!!.Coming(side, p.optBoolean("more")).also { if (side >= 0) rolling[side] = it }
+        }
         // A finger that is already down, and what Joyride draws itself, do not depend on the focus.
         if (method != "skydive_label" && method != "skydive_cursor" && method != "skydive_ink" &&
             !(method == "drag" && p.optString("phase") != "down")) {
@@ -762,7 +772,7 @@ class SkydiveForeground : android.app.Service() {
                 // The keyboard may cover this half to its edge. What is above that is the other one.
                 if (seen.chain != chain || (scene?.target ?: front).side(at.x, at.y) != side) return Reply.STALE
                 area = within(area, home(side, front))
-                return input(null, at, side) { hand.scroll(side, at.x, at.y, dx.toFloat(), dy.toFloat(), area, under.page, lands(side, front)) }
+                return input(null, at, side) { hand.scroll(side, at.x, at.y, dx.toFloat(), dy.toFloat(), area, under.page, glance.coming!!, lands(side, front)) }
             }
         }
         val text = if (method == "type_text") p.getString("text") else null
@@ -1161,7 +1171,7 @@ class SkydiveForeground : android.app.Service() {
         val area = free.area
         val middle = PointF(home.exactCenterX(), (area ?: home).exactCenterY())
         val height = (area ?: home).height()
-        return input(null, middle, own) { gesture!!.scroll(own, middle.x, middle.y, 0f, -share * height, area, free.page, lands(own, front)) }
+        return input(null, middle, own) { gesture!!.scroll(own, middle.x, middle.y, 0f, -share * height, area, free.page, gesture!!.Coming(-1), lands(own, front)) }
     }
     private suspend fun page(down: Boolean, side: Int) = wheel(if (down) .8f else -.8f, side)
 
@@ -1212,6 +1222,7 @@ class SkydiveForeground : android.app.Service() {
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
         current.value = null
+        controls?.park?.record?.let(CallRecord::add)
         CallRecord.add("Ended${if (reason == null) "" else ": $reason"}. $count pictures, at most $peak in a second")
         CallRecord.end(this)
         val last = scene?.target

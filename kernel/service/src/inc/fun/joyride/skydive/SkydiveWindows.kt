@@ -448,6 +448,13 @@ class SkydiveWindows : AccessibilityService() {
     /** Whether the last look found a window the model may not use, rather than none. */
     @Volatile var barred = false
         private set
+    /** Whether the last look found the two apps of a split screen and no other window of an app. */
+    @Volatile var pair = false
+        private set
+    /** Whether the last look found the focus in the window where it waits, and the number of that. See [SkydivePark] */
+    @Volatile var parked = false
+        private set
+    @Volatile var park = -1
 
     /** Whether the user can see the screen and it is not locked. */
     val awake get() = !getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked &&
@@ -478,7 +485,8 @@ class SkydiveWindows : AccessibilityService() {
             // A password the app shows is not one to accessibility. Stop the pictures before looking closer.
             if (SkydiveEditor.sensitive(attribute.inputType)) active.blind()
             val window = windows.firstOrNull { it.isFocused }
-            binding = if (window != null && window.isActive && attribute.packageName != null)
+            // While the focus waits elsewhere nobody knows which window this is about.
+            binding = if (window != null && window.isActive && window.id != park && attribute.packageName != null)
                 Binding(window.id, attribute.packageName) else null
             active.observe()
         }
@@ -514,16 +522,27 @@ class SkydiveWindows : AccessibilityService() {
     /** Asks other processes, some of which are slow to answer. Not for the main thread. */
     fun target(): Target? {
         hidden = false
+        waits = false
+        alone = false
         // Said once, at the end. Someone may ask in the meantime whether the model may press.
-        return find().also { barred = hidden }
+        return find().also { barred = hidden; parked = waits; pair = alone }
     }
     private var hidden = false
+    private var waits = false
+    private var alone = false
     private fun find(): Target? {
         if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
             !getSystemService(PowerManager::class.java)!!.isInteractive) return null
         val all = windows
         val focused = all.firstOrNull { it.isFocused } ?: return null
         if (focused.displayId != 0) return null
+        if (focused.id == park) {
+            // Until both halves have scrolled there is none in front. What is in them may still not be for the model.
+            waits = true
+            front = -1
+            hidden = all.any { locked(it.id) || it.isApp && into(it)?.barred == true }
+            return null
+        }
         val now = android.os.SystemClock.uptimeMillis()
         if (focused.id != front) { front = focused.id; frontAt = now }
         val beside = boxes(all)?.firstOrNull { !focused.inside(it) }?.let { far(all, focused, it) }?.let { window -> aside.submit<Inside?> { into(window) } }
@@ -566,6 +585,7 @@ class SkydiveWindows : AccessibilityService() {
         if (all.any { it.id != focused.id && locked(it.id) }) { hidden = true; return null }
         // The picture shows both halves. What the model may not see in one of them hides the whole screen.
         val panes = panes(all, focused, pkg, beside) ?: return null
+        alone = panes.isNotEmpty() && all.count { it.isApp } == panes.size
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
             field?.takeIf { it.isEditable }, input, panes, tornAt > 0)
     }

@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /** Android as far as fingers go. It moves them as it is told, and counts them as versions from 15 on do. */
-private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keeps: Boolean = true) {
+private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keeps: Boolean = true, parks: Boolean = false) {
     class Touch(val finger: Finger, val at: Long) {
         val points = arrayListOf(finger.startX to finger.startY)
         val times = arrayListOf(at)
@@ -48,7 +48,22 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keep
     /** How long the main thread of the app holds up what it is told. */
     var busy = 0L
     private var spoken = 0L
-    val fingers = Fingers(24, 9f, joinBy, checks, keeps, false, { STEP }) { losses++ }
+    /** How long the focus takes to its park and back. Null when it never gets there. */
+    var parking: Long? = 20
+    /** Something speaks against it. */
+    var open = true
+    /** When it was asked to come and to go, and from when to when it was there. */
+    val takes = ArrayList<Long>()
+    val leaves = ArrayList<Long>()
+    val parked = ArrayList<LongArray>()
+    private val park = object : Fingers.Park {
+        override val open get() = this@Phone.open
+        override fun take(on: Boolean) {
+            if (on) takes += now else leaves += now
+            tell(parking ?: return) { if (on) parked += longArrayOf(now, Long.MAX_VALUE) else parked.last()[1] = now; fingers.parked(on, now) }
+        }
+    }
+    val fingers: Fingers = Fingers(24, 9f, joinBy, checks, keeps, false, { STEP }, if (parks) park else null) { losses++ }
 
     fun after(ms: Long, what: () -> Unit) { later += now + ms to what }
     /** It hears one thing after the other. */
@@ -191,6 +206,8 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keep
     /** @param page the app has a web page there */
     fun tap(lane: Int, y: Int, twice: Boolean = false, keeps: Boolean = false, page: Boolean = false, ask: (() -> Unit)? = null) =
         add(lane, 500, y, Leg(500, y, 45), binds = if (page) Fingers.PAGE_MS else Fingers.HELD, whole = true, twice = twice, keeps = keeps, out = out(500, y), ask = ask)
+    /** One on a web page that is over soon, or late. */
+    fun page(lane: Int, y: Int, ms: Long) = add(lane, 700, y, Leg(700, y - 200, ms), binds = Fingers.HELD, out = out(700, y))
     fun press(lane: Int, y: Int) = add(lane, 300, y, Leg(300, y, 600), binds = 480, out = out(300, y))
     fun swipe(lane: Int, y: Int, page: Boolean = false) = add(lane, 700, y, Leg(700, y - 792, 280), Leg(700, y - 800, 100), binds = if (page) Fingers.HELD else 0, out = out(700, y))
     /** A little way into the other half. A finger stays with the window it went down in, and presses nothing from there. */
@@ -202,15 +219,19 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, keep
         return finger
     }
     fun touch(finger: Finger) = touches.single { it.finger === finger }
-    /** Every finger moves the focus to its half within a tenth of a second. An app forgets what is done in it when it goes at
-     * the wrong time. */
+    /** Every finger moves the focus to its half within a tenth of a second, unless it is parked. An app forgets what is done in it
+     * when it goes at the wrong time. */
     fun checkFocus(why: String = "") {
-        for (one in touches) for (other in touches) if (other.finger.half != one.finger.half && one.finger.binds > 0 && !one.finger.taken) {
+        for (one in touches) if (one.finger.binds > 0 && !one.finger.taken) {
             val moved = one.points.indexOfFirst { abs(it.first - one.finger.startX) > 24 || abs(it.second - one.finger.startY) > 24 }
             // The time counts from the first of two quick ones.
             val from = touches.first { it.finger === one.finger }.at
             val until = if (one.finger.binds == Fingers.HELD || one.finger.twice) one.up else if (moved >= 0) one.times[moved] else from + one.finger.binds
-            assertFalse("$why: ${other.at} beside ${one.at}..$until", other.at > one.at - 100 && other.at < until)
+            for (other in touches) if (other.finger.half != one.finger.half)
+                assertTrue("$why: ${other.at} beside ${one.at}..$until", (maxOf(other.at, one.at)..minOf(other.at + 99, until - 1)).all { at -> parked.any { at >= it[0] && at < it[1] } })
+            // The one that loses it to the park hears of that a little later.
+            for ((at) in parked) assertFalse("$why: the focus was parked at $at beside ${one.at}..$until", at < until && one.at < at + 32)
+            if (!one.finger.glides) assertTrue("$why: nobody has the focus at ${one.at}", parked.none { one.at >= it[0] && one.at < it[1] })
         }
     }
     /** What was called off has pressed nothing and thrown nothing. */
@@ -330,6 +351,217 @@ class FingersTest {
         phone.checkFocus()
         assertTrue(pages.all { phone.replies[it] == Reply.DONE })
         assertTrue(phone.touch(pages[1]).at - phone.touch(pages[0]).up in 0..5)
+    }
+
+    @Test fun twoPagesScrollTogetherWhileTheFocusIsParked() {
+        val phone = Phone(parks = true)
+        val asked = phone.now
+        val pages = listOf(phone.swipe(0, 1000, page = true), phone.swipe(1, 2200, page = true))
+        phone.run(900)
+        phone.checkFocus()
+        assertTrue(pages.all { phone.replies[it] == Reply.DONE })
+        val (first, second) = pages.map(phone::touch)
+        assertTrue("both wait until the apps know: ${first.at - asked}", first.at - asked in 52..56)
+        assertTrue("the second one does not wait: ${second.at - first.at}", second.at - first.at < 40)
+        assertTrue("${first.ms} ${second.ms}", first.ms in 380..430 && second.ms in 380..430)
+        // Whoever lifts last does not hold it up.
+        val (from, until) = phone.parked.single().let { it[0] to it[1] }
+        assertTrue("$from $until", from < first.at && until - maxOf(first.at, second.at) in 170..180)
+    }
+
+    @Test fun manyScrollsNeedOneParkingOnly() {
+        val phone = Phone(parks = true)
+        val asked = phone.now
+        val pages = List(6) { phone.swipe(it % 2, if (it % 2 == 0) 1000 else 2200, page = true) }
+        phone.run(2_500)
+        phone.checkFocus()
+        assertTrue(pages.all { phone.replies[it] == Reply.DONE })
+        assertEquals(1, phone.parked.size)
+        assertTrue("${phone.touches.last().up - asked}", phone.touches.last().up - asked < 1_400)
+    }
+
+    @Test fun aScrollThatIsExpectedHasTheFocusParkedForIt() {
+        val phone = Phone(parks = true)
+        val first = phone.swipe(0, 1000, page = true)
+        phone.fingers.expect(1, 1)
+        phone.run(90)
+        // It has turned out by now where the other one goes down.
+        val second = phone.swipe(1, 2200, page = true)
+        phone.fingers.expect(1, -1)
+        phone.run(900)
+        phone.checkFocus()
+        assertTrue(phone.replies[first] == Reply.DONE && phone.replies[second] == Reply.DONE)
+        assertTrue("it finds the first one at work", phone.touch(second).at < phone.touch(first).at + 60)
+    }
+
+    @Test fun oneThatNeverComesHoldsUpNobody() {
+        val phone = Phone(parks = true)
+        val asked = phone.now
+        val page = phone.swipe(0, 1000, page = true)
+        phone.fingers.expect(1, 1)
+        phone.run(40)
+        phone.fingers.expect(1, -1)
+        phone.run(600)
+        phone.checkFocus()
+        assertEquals(Reply.DONE, phone.replies[page])
+        assertTrue("${phone.touch(page).at - asked}", phone.touch(page).at - asked <= 75)
+        assertTrue("the focus is back", phone.parked.single()[1] < phone.touch(page).at + 200)
+    }
+
+    @Test fun aPressWaitsUntilTheFocusIsBack() {
+        val phone = Phone(parks = true)
+        val pages = listOf(phone.swipe(0, 1000, page = true), phone.swipe(1, 2200, page = true))
+        val tap = phone.tap(0, 600)
+        phone.run(1_200)
+        phone.checkFocus()
+        assertTrue((pages + tap).all { phone.replies[it] == Reply.DONE })
+        val back = phone.parked.single()[1]
+        assertTrue("${phone.touch(tap).at} after $back", phone.touch(tap).at >= back)
+        // Here the scroll before it is what it waits for.
+        assertTrue("${phone.touch(tap).at - phone.touch(pages[0]).up}", phone.touch(tap).at - phone.touch(pages[0]).up < 60)
+    }
+
+    @Test fun aPressNeverComesWhileNobodyHasTheFocus() {
+        val phone = Phone(parks = true)
+        val short = phone.page(0, 1000, 150)
+        phone.fingers.expect(1, 1)
+        phone.run(110)
+        val late = phone.swipe(1, 2200, page = true)
+        phone.fingers.expect(1, -1)
+        // Its half is free long before the other one can do without the park.
+        val tap = phone.tap(0, 600)
+        phone.run(1_200)
+        phone.checkFocus()
+        assertTrue(listOf(short, late, tap).all { phone.replies[it] == Reply.DONE })
+        assertTrue(phone.parked.single()[1] > phone.touch(short).up + 20)
+    }
+
+    @Test fun whoComesWhileTheFocusGoesBackWaitsForWhoeverNeedsIt() {
+        val phone = Phone(parks = true)
+        phone.parking = 50
+        val long = phone.page(0, 1000, 900)
+        phone.page(1, 2200, 150)
+        while (phone.leaves.isEmpty()) phone.run(1)
+        // The focus is on its way back.
+        phone.run(4)
+        val next = phone.swipe(1, 2200, page = true)
+        phone.run(2_000)
+        phone.checkFocus()
+        assertTrue(phone.replies.values.all { it == Reply.DONE })
+        assertTrue(phone.touch(next).at >= phone.touch(long).up)
+    }
+
+    @Test fun oneThatIsCalledOffOnTheWayIsNoFailure() {
+        val phone = Phone(parks = true)
+        phone.parking = null
+        repeat(4) {
+            val pages = listOf(phone.swipe(0, 1000, page = true), phone.swipe(1, 2200, page = true))
+            phone.run(20)
+            pages.forEach(phone.fingers::take)
+            phone.run(300)
+        }
+        assertEquals(4, phone.takes.size)
+        phone.parking = 20
+        val pages = listOf(phone.swipe(0, 1000, page = true), phone.swipe(1, 2200, page = true))
+        phone.run(900)
+        phone.checkFocus()
+        assertTrue(pages.all { phone.replies[it] == Reply.DONE } && phone.parked.size == 1)
+    }
+
+    @Test fun oldNewsOfTheParkDoNotCount() {
+        val phone = Phone(parks = true)
+        phone.swipe(0, 1000, page = true); phone.swipe(1, 2200, page = true)
+        phone.run(5)
+        phone.fingers.parked(false, phone.now)
+        phone.run(900)
+        phone.checkFocus()
+        assertEquals(1, phone.takes.size)
+    }
+
+    @Test fun aPressIsNotLostToAFocusThatHasOnlyJustGone() {
+        // The park gets the focus although nobody wants it there any more, and gives it back at once.
+        for (early in listOf(5L, 15L, 25L)) {
+            val phone = Phone(parks = true)
+            val pages = listOf(phone.swipe(0, 1000, page = true), phone.swipe(1, 2200, page = true))
+            phone.run(early)
+            pages.forEach(phone.fingers::take)
+            val tap = phone.tap(0, 600)
+            phone.run(400)
+            phone.checkFocus("$early")
+            assertEquals(Reply.DONE, phone.replies[tap])
+            assertTrue("${phone.touch(tap).at - phone.parked.single()[1]}", phone.touch(tap).at - phone.parked.single()[1] <= 34)
+        }
+    }
+
+    @Test fun nobodyLosesTheFocusToThePark() {
+        val phone = Phone(parks = true)
+        val tap = phone.tap(0, 600, page = true)
+        phone.run(20)
+        val below = phone.swipe(1, 2200, page = true)
+        phone.fingers.expect(0, 1)
+        phone.run(350)
+        val above = phone.swipe(0, 1000, page = true)
+        phone.fingers.expect(0, -1)
+        phone.run(1_200)
+        phone.checkFocus()
+        assertTrue(listOf(tap, below, above).all { phone.replies[it] == Reply.DONE })
+        // The page still waits for a second press. Then both go together.
+        assertTrue("${phone.takes}", phone.takes.single() - phone.touch(tap).at in Fingers.PAGE_MS..Fingers.PAGE_MS + 5)
+        assertTrue(abs(phone.touch(below).at - phone.touch(above).at) < 40)
+    }
+
+    @Test fun aParkThatNeverGetsTheFocusIsForgotten() {
+        val phone = Phone(parks = true)
+        phone.parking = null
+        val pages = List(12) { phone.swipe(it % 2, if (it % 2 == 0) 1000 else 2200, page = true) }
+        phone.run(7_000)
+        phone.checkFocus()
+        assertTrue(pages.all { phone.replies[it] == Reply.DONE })
+        assertEquals(3, phone.takes.size)
+        // From then on nobody waits for it.
+        val last = phone.touches.takeLast(4)
+        assertTrue(last.zipWithNext().all { (a, b) -> b.at - a.up <= 5 })
+    }
+
+    @Test fun nothingIsParkedWhereThatIsNotWanted() {
+        val alone = Phone(parks = true)
+        alone.swipe(0, 1000, page = true)
+        // One in the other half does not mind.
+        val apps = Phone(parks = true)
+        apps.swipe(0, 1000); apps.swipe(1, 2200)
+        // And one that does can join it.
+        val mixed = Phone(parks = true)
+        mixed.swipe(0, 1000); mixed.swipe(1, 2200, page = true)
+        val typing = Phone(parks = true).apply { open = false }
+        typing.swipe(0, 1000, page = true); typing.swipe(1, 2200, page = true)
+        val press = Phone(parks = true)
+        press.tap(0, 600, page = true); press.tap(1, 1700, page = true)
+        for (phone in listOf(alone, apps, mixed, typing, press)) {
+            phone.run(1_500)
+            phone.checkFocus()
+            assertTrue(phone.replies.values.all { it == Reply.DONE } && phone.fingers.idle)
+            assertEquals(emptyList<Long>(), phone.takes)
+        }
+    }
+
+    @Test fun theUserHasTheFocusBackAtOnce() {
+        val phone = Phone(parks = true)
+        phone.swipe(0, 1000, page = true); phone.swipe(1, 2200, page = true)
+        phone.fingers.expect(0, 1)
+        phone.fingers.expect(1, 1)
+        phone.run(120)
+        assertEquals(1, phone.parked.size)
+        phone.fingers.takeAll()
+        phone.run(23)
+        assertTrue("whoever was expected does not count any more", phone.parked.single()[1] < Long.MAX_VALUE)
+        // Nobody has to say that again. If somebody does, it does not count for the next one.
+        phone.fingers.expect(1, -1)
+        phone.fingers.expect(1, 1)
+        val page = phone.swipe(0, 1000, page = true)
+        phone.run(1_200)
+        phone.checkFocus()
+        assertEquals(Reply.DONE, phone.replies[page])
+        assertEquals(2, phone.parked.size)
     }
 
     @Test fun nobodyIsPassedTwice() {
@@ -1043,7 +1275,8 @@ class FingersTest {
     @Test fun everyTouchIsAnsweredOnceAndNoneIsLost() {
         repeat(60) { seed ->
             val random = Random(seed)
-            val phone = Phone(checks = seed % 2 == 0, joinBy = if (seed % 3 == 0) 250 else Long.MAX_VALUE)
+            val phone = Phone(checks = seed % 2 == 0, joinBy = if (seed % 3 == 0) 250 else Long.MAX_VALUE, parks = seed % 5 > 0)
+            if (seed % 5 == 4) phone.parking = null
             val all = ArrayList<Finger>()
             repeat(40) {
                 val lane = if (random.nextInt(8) == 0) -1 else random.nextInt(2)
@@ -1051,12 +1284,14 @@ class FingersTest {
                 val page = seed % 4 / 2 == 1 && y > 1160 || seed % 4 == 3
                 all += when (random.nextInt(4)) { 0 -> phone.tap(lane, y, page = page); 1 -> phone.tap(lane, y, twice = true, page = page); 2 -> phone.press(lane, y); else -> phone.swipe(lane, y, page) }
                 if (random.nextInt(9) == 0) phone.fingers.take(all.random(random))
+                if (random.nextInt(4) == 0) random.nextInt(2).let { half -> phone.fingers.expect(half, 1); phone.after(random.nextLong(1, 400)) { phone.fingers.expect(half, -1) } }
                 phone.run(random.nextLong(0, 250))
             }
             phone.run(25_000)
             phone.checkFocus("$seed")
             phone.checkCalledOff("$seed")
             assertTrue("$seed", phone.fingers.idle && all.all { it in phone.replies } && phone.counted.isEmpty())
+            assertTrue("$seed: the focus is back", phone.parked.all { it[1] < Long.MAX_VALUE })
             assertEquals("$seed", 0, phone.losses)
             // In one half there is never more than one.
             for (lane in 0..1) phone.touches.filter { it.finger.lane == lane }.zipWithNext { a, b -> assertTrue("$seed", b.at >= a.up) }

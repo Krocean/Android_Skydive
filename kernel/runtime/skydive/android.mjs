@@ -281,7 +281,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     } catch (error) { return fail(error); }
     finally { reading = false; }
   }
-  async function execute({command_id, frame_id, command, x, y, wheel:turn, twice, half, placed, key, grip, order, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
+  async function execute({command_id, frame_id, command, x, y, wheel:turn, more, twice, half, placed, key, grip, order, input_video_capture_ntp_ms: capture}, typedText, phase, tapPicture) {
     active();
     if (acting.has(half)) throw Error('A command is already pending');
     const edit = edits.get(fieldOf({placed, key}));
@@ -296,7 +296,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         {x:Math.floor(frame.width/2), y:Math.floor(frame.height/2)} : undefined) : point(x, y, frame);
     // A structured text command is one insertion, even across newlines.
     // Keep it out of the line-oriented local viewer's command parser.
-    const op = turn ? {method:'skydive_scroll', params:{...origin, ...turn}}
+    const op = turn ? {method:'skydive_scroll', params:{...origin, ...turn, ...(more && {more})}}
       : phase && phase !== 'move' ? {cursor:origin} : typedText === undefined
       ? action(command, origin, frame, wheel) : {method:'type_text', params:{text:typedText}};
     if (phase) {
@@ -443,7 +443,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) || hold >= 0 && !apart(command) ? hold ?? mark ?? side : -1;
       if (type === 'computer.release') hold = undefined;
       const keys = TYPES.has(type);
-      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type)});
+      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type), type});
     });
     // Text goes to the field that was pressed last, and so it belongs to that half. When a key on the way needs both
     // halves, the press does too: nothing may be touched between the two.
@@ -476,8 +476,17 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     });
     if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
     trail.push(...steps.filter((_, i) => ready[i].command));
+    // The model writes its steps one after the other, and the phone may be at the last one by the time the next one is there.
+    for (const [half, step] of rolling) if (goesOn(step)) { rolling.delete(half); void rpc('skydive_more', {stream_id, half}).catch(() => {}); }
     ahead = {field, acts, revision};
     return {steps, alone:!along && steps.every(step => step.half === undefined)};
+  }
+  /** The scroll that the phone is at in each half, as long as it has not been told that another one follows. */
+  const rolling = new Map();
+  /** Whether this half scrolls again right after this step. The phone then makes room for both halves to scroll at once. */
+  function goesOn({half, order}) {
+    const next = half !== undefined && trail.find(step => step.order > order && !step.off && !step.light && step.type !== 'computer.move' && (step.half ?? half) === half);
+    return Boolean(next) && next.half === half && next.type === 'computer.scroll';
   }
   /** Words on their way to the user. */
   function say(raw) {
@@ -560,7 +569,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (drag && type !== 'computer.move') throw new InvalidCommand('Expected drag motion or release');
     if (type === 'computer.scroll') {
       const wheel = phoneScroll(body);
-      return wheel ? execute({...source, wheel}) : {noop:true};
+      if (!wheel) return {noop:true};
+      const more = goesOn(source);
+      if (half !== undefined && !more) rolling.set(half, source);
+      return execute({...source, wheel, more}).finally(() => rolling.delete(half));
     }
     if (type === 'computer.double_click') {
       if (!['left', undefined, null].includes(body.button)) throw new InvalidCommand('Unsupported button');

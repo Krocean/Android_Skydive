@@ -58,6 +58,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     var heard: () -> Unit = {}
     /** That pixel stays when the rest goes, until [unwatch]. */
     var lingers = false
+    /** Where the focus can wait while both halves scroll. */
+    val park = SkydivePark(ax)
     // Android reports it when a finger lands anywhere below this, without saying where. It does not tell of a second one.
     // Injected touches carry no device.
     private val watcher = View(ax).apply {
@@ -167,6 +169,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         if (second == null) { other.hide(); if (pointer.waiting) pointer.hide() }
         other.targetChanged(second != null, !same)
         if (same || second == null) return
+        park.place()
         for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
     }
 
@@ -382,6 +385,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         banner.dismiss()
         finder.close()
         sign.close()
+        park.close()
         if (!lingers) unwatch()
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }

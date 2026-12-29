@@ -907,3 +907,65 @@ test('a model that explains its steps still learns of its two halves', async () 
   await send(...upper, {type:'computer.label', text:'Now the next one.'});
   assert.equal(told.length, 1);
 });
+
+const scroll = {type:'computer.scroll', dx:0, dy:300};
+// Each scroll that reached the phone in a half, and whether it was said that another one follows there.
+const scrolls = (calls, low) => calls.filter(c => c.method === 'skydive_scroll' && c.y > 1030 === low).map(c => c.more === true);
+
+test('a scroll says that its half scrolls again right after it', async () => {
+  const {send, calls} = await phone();
+  await send(move(10, above), scroll, move(20, below), scroll, label('Further down.'), move(30, above), scroll, move(20, below), scroll, scroll);
+  assert.deepEqual(scrolls(calls, false), [true, false]);
+  assert.deepEqual(scrolls(calls, true), [true, true, false]);
+});
+
+test('a scroll says nothing of one that does not follow at once', async () => {
+  const {send, calls} = await phone();
+  await send(move(10, above), scroll, click, scroll, {type:'computer.sleep', ms:1}, scroll, press('ctrl+a'), scroll);
+  // Nor of one in the other half.
+  await send(scroll, move(20, below), scroll);
+  assert.deepEqual(scrolls(calls, false), [false, false, false, false, false]);
+  assert.deepEqual(scrolls(calls, true), [false]);
+});
+
+test('a scroll knows of one that comes in a later message', async () => {
+  const {send, open, settle, calls} = await phone({hold:method => method === 'skydive_scroll'});
+  const first = send(move(10, above), scroll, scroll);
+  await settle();
+  const second = send(move(30, above), scroll);
+  await settle();
+  for (let i = 0; i < 3; i++) { open.shift().end(); await settle(); }
+  await Promise.all([first, second]);
+  assert.deepEqual(scrolls(calls, false), [true, true, false]);
+});
+
+test('the phone learns while it scrolls that another one follows', async () => {
+  const {send, open, settle, calls} = await phone({hold:method => method === 'skydive_scroll'});
+  const news = () => calls.filter(c => c.method === 'skydive_more').map(c => c.half);
+  const sent = [send(move(10, above), scroll)];
+  await settle();
+  // One in the other half is none of its business, and neither is a click.
+  sent.push(send(move(20, below), scroll), send(move(20, below), click));
+  await settle();
+  assert.deepEqual(news(), []);
+  sent.push(send(move(30, above), scroll), send(scroll));
+  await settle();
+  // It is said once.
+  assert.deepEqual(news(), [0]);
+  while (open.length) { open.shift().end(); await settle(); }
+  await Promise.all(sent);
+  assert.deepEqual(scrolls(calls, false), [false, true, false]);
+  // One that is over has nothing to do with the next one.
+  const last = send(scroll);
+  await settle();
+  open.shift().end();
+  await last;
+  assert.deepEqual(news(), [0]);
+});
+
+test('a scroll says nothing of the next one when the screen is whole', async () => {
+  const {send, calls} = await phone({panes:null});
+  await send(move(10, above), scroll, scroll);
+  assert.deepEqual(scrolls(calls, false), [false, false]);
+  assert(!calls.some(c => c.method === 'skydive_more'));
+});
