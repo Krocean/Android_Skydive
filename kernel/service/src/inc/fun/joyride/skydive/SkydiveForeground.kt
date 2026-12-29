@@ -849,7 +849,8 @@ class SkydiveForeground : android.app.Service() {
         val reply = withContext(eyes) { SkydiveEditor.apply(ax, target, p, text, keyboard) }
         if (key != null && key.substringAfterLast('+') in setOf("tab", "enter")) { mayMoveFocus = true; leaving = target.editor; whole.tapped = null }
         if (reply == Reply.DONE) {
-            noted(false)
+            // Whoever types in one half changes nothing in the other one, and nobody has to wait for that.
+            noted(false, target.panes.indexOfFirst { it.id == target.id })
             if (key == "ctrl+c" || key == "ctrl+x") copied = SkydiveEditor.copied
         }
         return reply
@@ -862,8 +863,9 @@ class SkydiveForeground : android.app.Service() {
         repeat(20) { if (ax.listening) return; delay(30) }
     }
 
-    private fun noted(focus: Boolean) {
-        begin(null)
+    /** @param side the half it was done in. -1 when that could be both. */
+    private fun noted(focus: Boolean, side: Int = -1) {
+        begin(null, side)
         if (focus) { mayMoveFocus = true; whole.tapped = null }
     }
 
