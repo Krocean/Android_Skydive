@@ -890,7 +890,34 @@ class FingersTest {
         phone.fingers.lift(drag, 60, phone.now)
         phone.run(120)
         assertEquals(Reply.DONE, phone.replies[drag])
-        assertEquals(300 to 700, phone.touch(drag).points.last())
+        assertTrue(300 to 700 in phone.touch(drag).points)
+        assertEquals(299 to 700, phone.touch(drag).points.last())
+    }
+
+    @Test fun aListIsNotThrownByAFingerThatHasStopped() {
+        // Android clears what it knows of the speed when a finger moves for the first time in 40 ms. It hears nothing of one that lies still.
+        for (x in listOf(0, 300)) {
+            val phone = Phone()
+            val drag = phone.add(0, x, 900, open = true)
+            phone.run(60)
+            phone.fingers.move(drag, Leg(x, 300, 120), phone.now)
+            phone.run(130)
+            phone.fingers.lift(drag, 50, phone.now)
+            phone.run(200)
+            assertEquals(Reply.DONE, phone.replies[drag])
+            val (points, times) = phone.touch(drag).run { points to times }
+            assertEquals(x to 300, points[points.size - 2])
+            assertEquals((if (x > 0) x - 1 else 1) to 300, points.last())
+            assertTrue("$times", times.last() - times[times.size - 2] >= 50)
+        }
+        // One that has only pressed lifts where it is.
+        val phone = Phone()
+        val hold = phone.add(0, 300, 900, open = true)
+        phone.run(60)
+        phone.fingers.lift(hold, 700, phone.now)
+        phone.run(900)
+        assertEquals(Reply.DONE, phone.replies[hold])
+        assertTrue(phone.touch(hold).points.all { it == 300 to 900 })
     }
 
     @Test fun oneThatIsLiftedOnItsWayGetsThereFirst() {
@@ -903,8 +930,10 @@ class FingersTest {
             phone.fingers.lift(drag, rest, phone.now)
             phone.run(600)
             assertEquals(Reply.DONE, phone.replies[drag])
-            assertEquals("$rest", 600 to 900, phone.touch(drag).points.last())
-            assertTrue("it never goes back", phone.touch(drag).points.zipWithNext().all { (a, b) -> b.first >= a.first && b.second >= a.second })
+            val points = phone.touch(drag).points
+            assertTrue("$rest", 600 to 900 in points)
+            assertTrue("it never goes back", points.dropLast(1).zipWithNext().all { (a, b) -> b.first >= a.first && b.second >= a.second })
+            assertEquals(599 to 900, points.last())
         }
     }
 

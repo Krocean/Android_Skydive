@@ -252,7 +252,10 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         finger.open = false
         // It may still be on its way.
         val (x, y) = finger.legs.lastOrNull()?.let { it.x to it.y } ?: (finger.x to finger.y)
-        follow(finger, listOf(Leg(x, y, rest)), now)
+        // Android says nothing of a finger that lies still. Some lists only know then how fast it went before, and would be thrown. One more
+        // pixel at the end tells them.
+        val stir = if (x == finger.startX && y == finger.startY) null else Leg(if (x > 0) x - 1 else 1, y, 1)
+        follow(finger, listOfNotNull(Leg(x, y, rest), stir), now)
     }
 
     /** Take a finger away without pressing or dropping anything. */
