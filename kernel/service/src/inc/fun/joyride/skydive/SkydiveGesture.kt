@@ -2,25 +2,27 @@ package inc.`fun`.joyride.skydive
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.accessibilityservice.GestureDescription.StrokeDescription
-import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.ViewConfiguration
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /** Where a wheel turn puts the finger down and lifts it. Pure arithmetic, in screen pixels. */
@@ -45,65 +47,111 @@ internal object WheelPath {
     }
 }
 
-/** A continued stroke keeps one Android pointer down across separate commands. Main thread only. */
-internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect,
-    private val overlay: SkydiveOverlays, private val holdLimitMs: Long) {
+/** The model's fingers. Each half of a split screen has its own, and they work at the same time. One that is held stays
+ * down across separate commands. Called on the main thread. The fingers move on a thread of their own, so nothing that
+ * is drawn or asked there holds them up.
+ *
+ * A side is the half that a touch is in. -1 is for one that has the whole screen to itself.
+ * @param lost called when Android took the touches away. Someone else is using the screen. */
+internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect, private val overlay: SkydiveOverlays,
+    private val holdLimitMs: Long, private val lost: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val slop = ViewConfiguration.get(ax).scaledTouchSlop.toFloat()
     private val density = ax.resources.displayMetrics.density
-    private var held: Touch? = null
-    private var lastId = 0L
-    private var dispatched = 0L
-    /** Touches Android has not reported the end of. */
-    private var flying = 0
-    /** A swipe is between its two halves, with the finger still down. */
-    private var open = false
-    /** Android turned the last touch down, or there was no room for it. Nobody else touched the screen. */
-    var refused = false
-        private set
-    /** Set when Android took a touch away. Someone else is using the screen. */
-    var lost: () -> Unit = {}
+    private val display = ax.getSystemService(DisplayManager::class.java)!!.getDisplay(Display.DEFAULT_DISPLAY)
+    private val thread = HandlerThread("fingers", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
+    private val hand = Handler(thread.looper)
+    private val fingers = Fingers(slop.toInt(), 3 * density,
+        // On Android 13 the second window is told that its finger came down when the first one did. Soon that is a long press.
+        joinBy = if (Build.VERSION.SDK_INT < 34) 250 else Long.MAX_VALUE,
+        checks = Build.VERSION.SDK_INT >= 35, apart = Build.VERSION.SDK_INT == 35,
+        // As Android reckons it.
+        step = { (1000 / display.refreshRate).toLong() }, lost = { together -> main.post { taken(together) } })
+    private val go = Runnable { strokes.go() }
+    private val strokes: Strokes = Strokes(fingers, ::send, SystemClock::uptimeMillis) { at -> hand.removeCallbacks(go); hand.postAtTime(go, at) }
 
-    private inner class Touch(val id: Long, var x: Float, var y: Float) {
-        var stroke = StrokeDescription(at(x, y), 0, 16, true)
-        var movedAt = 0L
-        val since = SystemClock.uptimeMillis()
-        val expiry = Runnable { if (held === this) cancel() }
+    private fun act(what: Fingers.(now: Long) -> Unit) { hand.post { fingers.what(SystemClock.uptimeMillis()); strokes.go() } }
+
+    private fun send(gesture: GestureDescription, done: (Boolean) -> Unit) = try {
+        ax.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(description: GestureDescription) = done(true)
+            override fun onCancelled(description: GestureDescription) = done(false)
+        }, hand)
+    } catch (e: RuntimeException) {
+        Log.w("Joyride", "Touch dispatch failed", e)
+        false
     }
 
-    val holding get() = held != null
-    /** One touch at a time. On a split screen the other half may be in the middle of one. */
-    private val finger = Mutex()
-    private suspend fun turn(touch: suspend () -> Boolean) = finger.withLock { touch() }
+    /** This phone has shown that it does not take two fingers at once. */
+    private var alone = false
+    private var strikes = 0
+    private var userAt = 0L
+    /** @param still it may lie still for long enough to become Android's own drag and drop. When that ends in an event about
+     * another finger, versions before 16 stop. */
+    private fun lane(side: Int, still: Boolean = false) = if (alone || still && Build.VERSION.SDK_INT < 36) -1 else side
 
-    private fun at(x: Float, y: Float) = Path().apply { moveTo(x, y) }
-    private fun line(x: Float, y: Float, toX: Float, toY: Float) = at(x, y).apply { lineTo(toX, toY) }
+    private fun taken(together: Boolean) {
+        val at = SystemClock.uptimeMillis()
+        // The news of the user's finger may come a little later than this.
+        if (together) main.postDelayed({
+            if (userAt < at - NEWS_MS && ++strikes == 2) { alone = true; Log.w("Joyride", "This phone takes one finger at a time") }
+        }, NEWS_MS)
+        lost()
+    }
+
+    /** The pixel in the corner has felt a touch: one of the user anywhere, or one of a service on the pixel. */
+    fun felt(user: Boolean) {
+        if (!user) return act { arrived() }
+        userAt = SystemClock.uptimeMillis()
+        // Later versions tell the user's finger from ours.
+        if (Build.VERSION.SDK_INT in 35..36) act { now -> doubt(now) }
+    }
+
+    /** @param whole Android gets it in one piece. The other finger can only join before or after it.
+     * @param after what must happen before anybody else touches.
+     * @param sure called once when it is about to go down.
+     * @param fits whether the place is still the right one. Asked when it can soon go down, and again if that takes longer. */
+    private suspend fun touch(lane: Int, x: Float, y: Float, legs: List<Leg>, whole: Boolean, twice: Boolean = false,
+        after: (suspend () -> Unit)? = null, sure: () -> Unit = {}, fits: suspend () -> Boolean): Reply = coroutineScope {
+        val over = CompletableDeferred<Reply>()
+        lateinit var finger: Finger
+        finger = Finger(lane, x.toInt(), y.toInt(), legs, whole, twice, keeps = after != null, over = { over.complete(it) },
+            ask = asks({ finger }, sure, fits))
+        try {
+            act { add(finger) }
+            over.await().also { if (it == Reply.DONE) after?.invoke() }
+        } finally {
+            act { take(finger) }
+            coroutineContext.cancelChildren()
+        }
+    }
+
+    private fun CoroutineScope.asks(finger: () -> Finger, sure: () -> Unit, fits: suspend () -> Boolean): () -> Unit {
+        var told = false
+        return { launch {
+            if (!fits()) return@launch act { take(finger()) }
+            act { now -> answer(finger(), now) }
+            if (!told) sure()
+            told = true
+        } }
+    }
 
     /** @param fits asked last, when it is this touch's turn. @param after what must happen before anybody else touches. */
-    suspend fun tap(x: Float, y: Float, long: Boolean, twice: Boolean = false, after: suspend () -> Unit = {}, fits: suspend () -> Boolean = { true }) =
-        turn { if (!fits()) { refused = false; false } else press(x, y, long, twice).also { if (it) after() } }
-
-    private suspend fun press(x: Float, y: Float, long: Boolean, twice: Boolean): Boolean {
-        refused = false
-        if (held != null || !screen.contains(x.toInt(), y.toInt())) return no()
-        overlay.point(x, y, true)
-        if (long) return stroke(StrokeDescription(at(x, y), 0, ViewConfiguration.getLongPressTimeout() + 200L))
-        // Both taps in one gesture. Android keeps the time between them, however busy the phone is.
-        val second = if (twice) StrokeDescription(at(x, y), TAP_MS + GAP_MS, TAP_MS) else null
-        return stroke(StrokeDescription(at(x, y), 0, TAP_MS), second)
+    suspend fun tap(side: Int, x: Float, y: Float, long: Boolean, twice: Boolean = false, after: (suspend () -> Unit)? = null, fits: suspend () -> Boolean): Reply {
+        if (holds(side) || !screen.contains(x.toInt(), y.toInt())) return Reply.FAILED
+        val leg = Leg(x.toInt(), y.toInt(), if (long) ViewConfiguration.getLongPressTimeout() + 200L else TAP_MS)
+        val lane = lane(side, long)
+        return touch(lane, x, y, listOf(leg), !long || lane < 0, twice, after, { overlay.point(x, y, true) }, fits)
     }
 
     /** Take the bar between two halves to where it lets go. It follows only a slow finger. */
-    suspend fun pull(from: PointF, to: PointF): Boolean {
-        refused = false
-        return held == null && turn { stroke(StrokeDescription(line(from.x, from.y, to.x, to.y), 0, 1_500)) }
-    }
+    suspend fun pull(from: PointF, to: PointF): Reply =
+        if (holds(-1)) Reply.FAILED else touch(-1, from.x, from.y, listOf(Leg(to.x.toInt(), to.y.toInt(), 1_500)), true) { true }
 
     /** Scroll the content by a distance, not by a flick. The finger stops before it lifts.
      * @param fits asked before every stroke, when it is its turn: whether a finger there still lands where it should. */
-    suspend fun scroll(x: Float, y: Float, dx: Float, dy: Float, bounds: Rect?, fits: suspend (Float, Float) -> Boolean = { _, _ -> true }): Boolean {
-        refused = false
-        if (held != null) return no()
+    suspend fun scroll(side: Int, x: Float, y: Float, dx: Float, dy: Float, bounds: Rect?, fits: suspend (Float, Float) -> Boolean): Reply {
+        if (holds(side)) return Reply.FAILED
         // Stay out of the strips where Android opens its own panels or goes back.
         val area = RectF(screen).apply { inset(30 * density, 48 * density) }
         if (bounds != null) {
@@ -112,149 +160,136 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         }
         val across = x.coerceIn(area.left, area.right)
         val down = y.coerceIn(area.top, area.bottom)
-        var sent = false
-        for ((a, b) in WheelPath.strokes(y, dy, area.top, area.bottom, slop)) {
-            if (!swipe(across, a, across, b, fits)) return false
-            sent = true
-        }
-        for ((a, b) in WheelPath.strokes(x, dx, area.left, area.right, slop)) {
-            if (!swipe(a, down, b, down, fits)) return false
-            sent = true
-        }
-        return sent || no()
+        val strokes = WheelPath.strokes(y, dy, area.top, area.bottom, slop).map { (a, b) -> RectF(across, a, across, b) } +
+            WheelPath.strokes(x, dx, area.left, area.right, slop).map { (a, b) -> RectF(a, down, b, down) }
+        for (it in strokes) swipe(side, it.left, it.top, it.right - it.left, it.bottom - it.top, fits).let { reply -> if (reply != Reply.DONE) return reply }
+        return if (strokes.isEmpty()) Reply.FAILED else Reply.DONE
     }
-
-    private fun no(): Boolean { refused = true; return false }
 
     /** Browsers draw ahead of a fast finger and throw what it lets go of. Covering the last few pixels
      * slowly leaves the content where the finger is. */
-    private suspend fun swipe(x: Float, y: Float, toX: Float, toY: Float, fits: suspend (Float, Float) -> Boolean): Boolean = turn {
-        if (!fits(x, y)) { refused = false; return@turn false }
-        val way = hypot(toX - x, toY - y)
-        val near = 1 - minOf(EASE_PX, way / 2) / way
-        val midX = x + (toX - x) * near
-        val midY = y + (toY - y) * near
-        val moving = StrokeDescription(line(x, y, midX, midY), 0, (way / density / 2.4f).toLong().coerceIn(120, 280), true)
-        open = true
-        try {
-            // Between the halves a cancel may already have taken the finger away.
-            stroke(moving) && open &&
-                withContext(NonCancellable) { stroke(moving.continueStroke(line(midX, midY, toX, toY), 0, EASE_MS, false)) }
-        } finally { open = false }
+    private suspend fun swipe(side: Int, x: Float, y: Float, dx: Float, dy: Float, fits: suspend (Float, Float) -> Boolean): Reply {
+        val way = hypot(dx, dy)
+        // It leaves what Android takes for a press at once. Else a phone that hesitates makes it a long one.
+        val out = minOf(1f, (slop + 1) / way)
+        val near = maxOf(out, 1 - minOf(EASE_PX, way / 2) / way)
+        val ms = (way / density / 2.4f).toLong().coerceIn(120, 280)
+        val first = (ms * out / near).toLong().coerceIn(1, Fingers.SLICE_MS)
+        fun leg(share: Float, ms: Long) = Leg(x.toInt() + (dx * share).roundToInt(), y.toInt() + (dy * share).roundToInt(), ms)
+        return touch(lane(side), x, y, listOfNotNull(leg(out, first), if (near > out) leg(near, ms - first) else null, leg(1f, EASE_MS)), false) { fits(x, y) }
     }
 
     /** Throw the content as far as it goes. @param fits as in [scroll] */
-    suspend fun fling(down: Boolean, bounds: Rect?, fits: suspend (Float, Float) -> Boolean = { _, _ -> true }): Boolean {
-        refused = false
+    suspend fun fling(side: Int, down: Boolean, bounds: Rect?, fits: suspend (Float, Float) -> Boolean): Reply {
+        if (holds(side)) return Reply.FAILED
         val area = RectF(bounds ?: screen).apply { inset(0f, maxOf(48 * density, height() * .15f)) }
         val x = area.centerX()
         val (from, to) = if (down) area.bottom to area.top else area.top to area.bottom
-        return turn { if (fits(x, from)) stroke(StrokeDescription(line(x, from, x, to), 0, 70)) else { refused = false; false } }
+        return touch(lane(side), x, from, listOf(Leg(x.toInt(), to.toInt(), 70)), true) { fits(x, from) }
     }
 
-    suspend fun down(id: Long, x: Float, y: Float): Boolean {
-        refused = false
-        if (held != null || id <= lastId || !screen.contains(x.toInt(), y.toInt())) return no()
-        lastId = id
-        overlay.point(x, y, true)
-        val touch = Touch(id, x, y)
-        held = touch
+    /** A finger that stays down until its command to lift. */
+    private class Held(val side: Int, var x: Float, var y: Float) {
+        var pointer: SkydivePointer? = null
+        lateinit var finger: Finger
+        val since = SystemClock.uptimeMillis()
+        var movedAt = 0L
+        val landed = CompletableDeferred<Reply>()
+        val over = CompletableDeferred<Reply>()
+        lateinit var expiry: Runnable
+    }
+    private val held = HashMap<Long, Held>()
+    /** Each number is for one finger. A cancel may arrive before its down. */
+    private val used = HashSet<Long>()
+
+    /** Whether a finger is held in this half, or one that has the whole screen. One that is held in the other half is only
+     * waited for. */
+    fun holds(side: Int) = held.values.any { it.side < 0 || it.side == side }
+    /** The half a held finger is in. */
+    fun side(id: Long) = held[id]?.side ?: -1
+
+    /** @param fits as in [tap] */
+    suspend fun down(id: Long, side: Int, x: Float, y: Float, fits: suspend () -> Boolean): Reply = coroutineScope {
+        if (!used.add(id) || holds(side) || !screen.contains(x.toInt(), y.toInt())) return@coroutineScope Reply.FAILED
+        val touch = Held(side, x, y)
+        touch.finger = Finger(lane(side, true), x.toInt(), y.toInt(), emptyList(), open = true, landed = { touch.landed.complete(Reply.DONE) },
+            over = { touch.landed.complete(it); touch.over.complete(it) },
+            ask = asks({ touch.finger }, { touch.pointer = overlay.point(x, y, true) }, fits))
+        touch.expiry = Runnable { cancel(id) }
+        held[id] = touch
         main.postDelayed(touch.expiry, holdLimitMs)
-        return sent(touch, touch.stroke)
+        act { add(touch.finger) }
+        var reply = Reply.STALE
+        try { reply = touch.landed.await() } finally {
+            if (reply != Reply.DONE) { forget(id, touch); act { take(touch.finger) } }
+            coroutineContext.cancelChildren()
+        }
+        reply
     }
 
-    suspend fun move(id: Long, x: Float, y: Float): Boolean {
-        val touch = held?.takeIf { it.id == id } ?: return false
-        if (!screen.contains(x.toInt(), y.toInt())) return false
-        // Android rejects an empty continuation. Keep the existing pointer instead.
-        if (x == touch.x && y == touch.y) return true
+    suspend fun move(id: Long, x: Float, y: Float): Reply {
+        val touch = held[id] ?: return Reply.STALE
+        if (!screen.contains(x.toInt(), y.toInt())) return Reply.STALE
+        if (x.toInt() == touch.x.toInt() && y.toInt() == touch.y.toInt()) return Reply.DONE
         val ms = (hypot(x - touch.x, y - touch.y) / density / 3f).toLong().coerceIn(32, 250)
-        overlay.point(x, y, false, ms, held = true)
-        touch.stroke = touch.stroke.continueStroke(line(touch.x, touch.y, x, y), 0, ms, true)
+        overlay.point(x, y, false, ms, touch.pointer)
         touch.x = x
         touch.y = y
-        return sent(touch, touch.stroke).also { touch.movedAt = SystemClock.uptimeMillis() }
+        val there = CompletableDeferred<Boolean>()
+        act { now -> move(touch.finger, Leg(x.toInt(), y.toInt(), ms) { there.complete(it) }, now) }
+        val ok = there.await()
+        touch.movedAt = SystemClock.uptimeMillis()
+        if (!ok) forget(id, touch)
+        return if (ok && held[id] === touch) Reply.DONE else Reply.STALE
     }
 
-    suspend fun up(id: Long): Boolean {
-        val touch = held?.takeIf { it.id == id } ?: return false
+    suspend fun up(id: Long): Reply {
+        val touch = held[id] ?: return Reply.STALE
         // A finger that lifts while moving throws what it holds. One that never moved is a press and hold,
         // or the model would have clicked. Lifted at once it would open what it was meant to pick.
         val now = SystemClock.uptimeMillis()
         val rest = if (touch.movedAt == 0L) ViewConfiguration.getLongPressTimeout() + 300L - (now - touch.since)
-            else STILL_MS - (now - touch.movedAt)
-        if (rest > 0) delay(rest)
-        if (held !== touch) return false
-        clear(touch)
-        return withContext(NonCancellable) { stroke(touch.stroke.continueStroke(at(touch.x, touch.y), 0, 1, false)) }
+            else Fingers.STILL_MS - (now - touch.movedAt)
+        act { lift(touch.finger, maxOf(0, rest), it) }
+        return touch.over.await().also { forget(id, touch) }
     }
 
-    private suspend fun sent(touch: Touch, stroke: StrokeDescription): Boolean {
-        val ok = stroke(stroke)
-        if (!ok) clear(touch)
-        return ok && held === touch
-    }
-
-    private fun clear(touch: Touch) {
+    private fun forget(id: Long, touch: Held) {
         main.removeCallbacks(touch.expiry)
-        if (held === touch) held = null
+        held.remove(id, touch)
     }
 
-    /** Take the finger away without pressing or dropping anything. Lifting it would do either,
-     * so start another touch on Joyride's own corner pixel, which makes Android cancel this one. */
+    /** Take a held finger away without pressing or dropping anything. Lifting it would do either. Without a number, take
+     * away whatever is down, or was about to be. */
     fun cancel(id: Long? = null) {
-        // A cancel may arrive before its down, or after a later gesture has begun.
-        if (id != null) {
-            if (id < lastId) return
-            lastId = id
-            if (held == null) return
+        if (id != null) used += id
+        for ((one, touch) in held.toList()) if (id == null || one == id) {
+            forget(one, touch)
+            act { take(touch.finger) }
         }
-        if (drop()) send(StrokeDescription(at(.5f, .5f), 0, 1)) {}
+        if (id == null) act { takeAll() }
     }
 
-    /** Forget the touch without sending another. A real finger has taken its place, and Android has
-     * cancelled ours. A new one would cancel theirs.
-     * @return whether there was one. */
-    fun drop(): Boolean {
-        val touching = held != null || open || flying > 0
-        held?.let(::clear)
-        open = false
-        return touching
-    }
-
-    private suspend fun stroke(stroke: StrokeDescription, second: StrokeDescription? = null) = suspendCancellableCoroutine { next ->
-        val mine = dispatched + 1
-        flying++
-        send(stroke, second) { ok ->
-            flying--
-            if (ok == null) refused = true
-            // A later touch of our own replaces this one too. That is not the user.
-            else if (!ok && dispatched == mine) lost()
-            if (next.isActive) next.resume(ok == true)
-        }
-    }
-
-    private fun send(stroke: StrokeDescription, second: StrokeDescription? = null, done: (Boolean?) -> Unit) {
-        val gesture = GestureDescription.Builder().addStroke(stroke).apply { if (second != null) addStroke(second) }.build()
-        dispatched++
-        val callback = object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(description: GestureDescription) = done(true)
-            override fun onCancelled(description: GestureDescription) = done(false)
-        }
-        val accepted = try { ax.dispatchGesture(gesture, callback, main) }
-        catch (e: RuntimeException) {
-            Log.w("Joyride", "Touch dispatch failed", e)
-            false
-        }
-        if (!accepted) done(null)
+    /** @param over called when the pixel in the corner is no longer needed. */
+    fun close(over: () -> Unit) {
+        cancel()
+        val end = SystemClock.uptimeMillis() + HEAL_MS
+        act { finish() }
+        hand.post(object : Runnable {
+            override fun run() {
+                if (!fingers.through && SystemClock.uptimeMillis() < end) { hand.postDelayed(this, 20); return }
+                thread.quitSafely()
+                main.post(over)
+            }
+        })
     }
 
     private companion object {
-        /** Android and Chrome both forget a finger's speed after 40 ms without movement. */
-        const val STILL_MS = 60L
         const val EASE_PX = 8f
         const val EASE_MS = 100L
         const val TAP_MS = 45L
-        const val GAP_MS = 80L
+        const val NEWS_MS = 300L
+        /** For Android to get back to normal after the last touch. It is hardly ever needed. */
+        const val HEAL_MS = 3_000L
     }
 }

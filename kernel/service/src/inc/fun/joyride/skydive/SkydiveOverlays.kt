@@ -32,7 +32,6 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** On a split screen each half has its own. */
     private val other = SkydivePointer(ax, true, ::covered)
     private val pointers = listOf(pointer, other)
-    private var last = pointer
     private var halves = emptyList<Rect>()
     private val second get() = halves.getOrNull(1)
     /** The last picture, to find calm places in. */
@@ -50,12 +49,19 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         sheet = view
     }
     private var sheet: View? = null
+    /** Told about each finger of the user that lands anywhere, and about a service that touches the pixel in the corner. */
+    var felt: (user: Boolean) -> Unit = {}
+    /** That pixel stays when the rest goes, until [unwatch]. */
+    var lingers = false
     // Android reports every finger that lands anywhere, without saying where. Injected touches carry no device.
     private val watcher = View(ax).apply {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setOnTouchListener { _, event ->
-            if (event.deviceId > 0 && (event.actionMasked == MotionEvent.ACTION_OUTSIDE || event.actionMasked == MotionEvent.ACTION_DOWN) &&
-                !sign.answers(event.rawX, event.rawY)) touched(false)
+            val user = event.deviceId > 0
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || user && event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+                felt(user)
+                if (user && !sign.answers(event.rawX, event.rawY)) touched(false)
+            }
             true
         }
     }
@@ -146,7 +152,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val same = halves == this.halves
         this.halves = halves
         for (one in pointers) one.waits = if (second == null) null else ::calm
-        if (second == null) { other.hide(); last = pointer; if (pointer.waiting) pointer.hide() }
+        if (second == null) { other.hide(); if (pointer.waiting) pointer.hide() }
         other.targetChanged(second != null)
         if (same || second == null) return
         for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
@@ -302,17 +308,18 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return true
     }
 
-    /** @param held the finger is down. The pointer that put it there keeps it, wherever it goes. */
-    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: Boolean = false) {
+    /** @param held the pointer that put down the finger which is moving. It keeps it, wherever it goes.
+     * @return the pointer that went there */
+    fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: SkydivePointer? = null): SkydivePointer {
         ink.letGo()
         field = null
         val at = PointF(x, y)
-        val one = if (held) last else hand(x, y)
-        last = one
+        val one = if (held == null) hand(x, y) else if (second == null) pointer else held
         about = at
         one.point(x, y, press, travelMs)
         if (banner.reading && seat?.intersects(one.reach(at)) == true) giveWay()
-        if (!press && !held) aside(one)
+        if (!press && held == null) aside(one)
+        return one
     }
 
     /** Marks belong to the window they were drawn on. A message stays for its reading time. */
@@ -360,9 +367,11 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         banner.dismiss()
         finder.close()
         sign.close()
-        if (watcher.parent != null) wm.removeViewImmediate(watcher)
+        if (!lingers) unwatch()
         if (layer.parent != null) wm.removeViewImmediate(layer)
     }
+
+    fun unwatch() { if (watcher.parent != null) wm.removeViewImmediate(watcher) }
 
     private companion object {
         const val KEEP_MS = 1_000L
