@@ -172,8 +172,11 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private var focusAt = 0L
     /** When an app last lost it to the park. 0 while nobody knows. */
     private var blurred = 0L
-    /** How often it did not come, or too late. Then a scroll may have lost it. */
+    /** How often in a row it did not come, or too late, and when it is worth another try. Then a scroll may have lost it. */
     private var vain = 0
+    private var again = 0L
+    /** When Android last said that something was done. */
+    private var doneAt = 0L
     /** Scrolls that are on their way to each half, and when somebody was last at work or about to be. */
     private val coming = intArrayOf(0, 0)
     private var busy = 0L
@@ -226,7 +229,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     fun expect(half: Int, more: Int) { coming[half] = maxOf(0, coming[half] + more) }
     /** The focus has come to the park, or has left it. */
     fun parked(on: Boolean, now: Long) {
-        if (on && focus == Focus.GOES) { focus = Focus.PARKED; focusAt = now; blurred = now }
+        if (on && focus == Focus.GOES) { focus = Focus.PARKED; focusAt = now; blurred = now; vain = 0 }
         else if (!on && focus != Focus.GOES) home(now)
     }
     private fun home(now: Long) {
@@ -349,10 +352,12 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         for (one in down) if (one.slice in sent) one.free += shift
         sent -= slice
         if (hears && unheard && deaf == Long.MAX_VALUE) deaf = now + HEARD_MS
-        // What Android does later than planned is not over yet.
-        for (one in slice.fingers) if (one.slice === slice) one.free += maxOf(0, off)
+        // What Android does later than planned is not over yet. The plan has moved by most of that already.
+        val more = maxOf(0, off - maxOf(0, shift))
+        for (one in slice.fingers) if (one.slice === slice) one.free += more
         for (piece in slice.pieces) if (piece.lands) piece.finger.let {
-            val came = slice.begin + piece.start + maxOf(0, off)
+            // Android catches up on what is late all at once. Nothing came before it was done with what it had been sent before.
+            val came = maxOf(slice.begin + piece.start + more, doneAt)
             if (it.half >= 0) this.came[it.half] = maxOf(this.came[it.half], came)
             if (!piece.again) it.from = maxOf(it.from, came)
         }
@@ -362,6 +367,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         }
         for (piece in slice.pieces) if (piece.lifts && piece === slice.pieces.last { it.finger === piece.finger })
             over(piece.finger, if (piece.finger.backing) Reply.STALE else Reply.DONE)
+        doneAt = at
     }
 
     private fun lose(reply: Reply, now: Long, at: Long = now) {
@@ -557,7 +563,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         })
         for (half in 0..1) if (half != one.half) {
             if (one.half >= 0 && binds(one) > 0) at = if (turning.any { it.half == half }) NEVER else maxOf(at, came[half] + FOCUS_MS)
-            for (other in down + gone) if (other.half == half) at = maxOf(at, bound(other, now))
+            // What moves it without a finger is not in Android's row of touches, and could overtake a lift that is late.
+            for (other in down + gone) if (other.half == half) at = maxOf(at, if (one.silent && lifting(other)) NEVER else bound(other, now))
         }
         return at
     }
@@ -570,7 +577,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         val late = now >= focusAt + LOST_MS
         when (focus) {
             Focus.HOME -> if (pays(now)) go(Focus.GOES)
-            Focus.GOES -> if (late || turn.none { it.glides && it.binds > 0 }) { if (late) vain++; go(Focus.LEAVES) }
+            Focus.GOES -> if (late || turn.none { it.glides && it.binds > 0 }) { if (late) again = now + (VAIN_MS shl minOf(vain++, 9)); go(Focus.LEAVES) }
             Focus.PARKED -> if (!needed(now)) go(Focus.LEAVES)
             Focus.LEAVES -> if (late) home(now)
         }
@@ -585,14 +592,17 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Whether somebody who is about to go down would keep one in the other half waiting for long. */
     private fun pays(now: Long): Boolean {
         val next = turn
-        if (vain >= VAIN || mender.blind || turning.isNotEmpty() || next.any { !it.glides || it.lane < 0 }) return false
+        if (now < again || mender.blind || turning.isNotEmpty() || next.any { !it.glides || it.lane < 0 }) return false
         fun long(one: Finger) = !one.whole && one.left >= WORTH_MS
         val one = next.firstOrNull { it.binds > 0 && long(it) } ?: return false
         val other = next.firstOrNull { it.half != one.half }
         return (if (other == null) coming[1 - one.half] > 0 else long(other) && (other.binds > 0 || coming[other.half] > 0)) &&
             // Whoever binds it now would lose it.
-            (down + gone).none { bound(it, now) > now } && park!!.open
+            (down + gone).none { bound(it, now) > now || lifting(it) } && park!!.open
     }
+
+    /** It should be up by now, but Android has not said so yet. */
+    private fun lifting(one: Finger) = one !in down && one.slice in sent && binds(one) > 0
 
     /** Whether the focus has to stay in the park. */
     private fun needed(now: Long): Boolean {
@@ -617,6 +627,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         if (at <= tail) at = tail - LEAD_MS
         if (now < at) { wake = minOf(wake, at); return null }
         if (sent.size >= MOST) return null
+        // Up to the first 15 nothing keeps the order when Android is held up while it takes in a slice. The end of that then comes after the
+        // start of the next one, and the app of whoever joins is told of a finger that it does not have.
+        if (another != null && !mender.keeps && sent.isNotEmpty()) return null
         if (another?.still() == false) { take(another); return more(now) }
         return slice(now, listOfNotNull(another))
     }
@@ -684,7 +697,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             if (one.half >= 0) came[one.half] = one.from + if (one.twice) one.left + GAP_MS else 0
         }
         numbers += comers.count { it.twice }
-        gone.removeAll { bound(it, now) <= now }
+        gone.removeAll { bound(it, now) <= now && !lifting(it) }
         waiting -= comers.toSet()
         down += comers
         // Android would say nothing of a slice in which it sees nothing. One that is alone can have all it needs. But not the
@@ -894,8 +907,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         private const val HEARS_MS = 32L
         /** It has not come by then, and will not. */
         private const val LOST_MS = 150L
-        /** That often, and it is never tried again. */
-        private const val VAIN = 3
+        /** Until it is tried again, and twice as long each time after that. */
+        private const val VAIN_MS = 2_000L
         /** A scroll that is shorter is over before the focus is there. */
         private const val WORTH_MS = 150L
         /** Like [FOCUS_MS], with more to spare because nobody waits for it. */
