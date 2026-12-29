@@ -117,8 +117,13 @@ internal class SkydiveCapture(private val helper: SurfaceTextureHelper, private 
         handler.postDelayed(again, ms)
     }
 
-    /** Send the screen again soon, whether or not it changed. */
-    fun refresh(ms: Long = 0) { if (!closed) handler.post { if (!closed) { still = 0; plan(ms) } } }
+    /** Send the screen again soon, whether or not it changed. Both halves of a split screen ask for that all the time, and
+     * the later one must not put off what the earlier one waits for. */
+    fun refresh(ms: Long = 0) { if (!closed) handler.post { if (!closed) {
+        still = 0
+        val left = (due - System.nanoTime()) / 1_000_000
+        if (left in 0 until ms) next(left + 1) else plan(ms)
+    } } }
 
     private fun sample(frame: VideoFrame): Grid? {
         val buffer = frame.buffer as? VideoFrame.TextureBuffer ?: return null

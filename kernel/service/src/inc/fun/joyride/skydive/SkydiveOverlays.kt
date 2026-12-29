@@ -38,8 +38,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     var sight: () -> Grid? = { null }
     private fun hand(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) other else pointer
     private val ink = SkydiveInk(ax) { x, y -> hand(x, y).let { it.trace(x, y); aside(it) } }
-    private val sign = SkydiveSign(ax, topInset, keys, { touched(false) }) { covered() }
-    val finder = SkydiveFinder(ax, { touched(true) }, ::restyle) { view ->
+    // The watcher is below these two, and hears nothing of a finger on them.
+    private val sign = SkydiveSign(ax, topInset, keys, { felt(true); touched(false) }) { covered() }
+    val finder = SkydiveFinder(ax, { felt(true); touched(true) }, ::restyle) { view ->
         if (view != null) wm.addView(view, layout(minOf(wm.maximumWindowMetrics.bounds.width() - dp(24), dp(280)), WRAP_CONTENT,
             FLAG_NOT_TOUCH_MODAL).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -153,7 +154,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         this.halves = halves
         for (one in pointers) one.waits = if (second == null) null else ::calm
         if (second == null) { other.hide(); if (pointer.waiting) pointer.hide() }
-        other.targetChanged(second != null)
+        other.targetChanged(second != null, !same)
         if (same || second == null) return
         for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
     }
@@ -288,10 +289,13 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         if (RectF(banner.x - near, banner.y - near, banner.x + banner.width + near, banner.y + banner.height + near).contains(at.x, at.y)) banner.leave()
     }
 
-    /** The model goes on. Its marks were about the screen as it was. */
-    fun stepping(moves: Boolean) {
-        ink.leave(moves)
-        if (moves) banner.leave()
+    /** The model goes on. Its marks were about the screen as it was.
+     * @param at where it does. What lies in the other half of a split screen is still true. */
+    fun stepping(moves: Boolean, at: PointF?) {
+        val half = at?.let { halves.firstOrNull { half -> half.contains(it.x.toInt(), it.y.toInt()) } }?.let(::RectF)
+        fun here(box: RectF) = half == null || RectF.intersects(box, half)
+        if (ink.boxes().any(::here)) ink.leave(moves)
+        if (moves && seat?.frame()?.let(::here) != false) banner.leave()
     }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
@@ -325,8 +329,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** Marks belong to the window they were drawn on. A message stays for its reading time. */
     fun targetChanged(available: Boolean, moved: Boolean = true) {
         if (moved) { ink.clear(); about = null }
-        pointer.targetChanged(available)
-        other.targetChanged(available && second != null)
+        pointer.targetChanged(available, moved)
+        other.targetChanged(available && second != null, moved)
     }
 
     fun showEndPill(message: String): Boolean {

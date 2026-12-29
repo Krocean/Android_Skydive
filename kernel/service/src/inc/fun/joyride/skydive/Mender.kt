@@ -115,7 +115,7 @@ internal class Mender(private val checks: Boolean) {
         /** Android has no more numbers. */
         const val LAST = 10
 
-        fun finger() = Finger(Fingers.MENDER, 0, 0, emptyList())
+        fun finger() = Finger(Fingers.MENDER, 0, 0, emptyList(), binds = 0)
         /** One that comes and goes. */
         fun short(start: Long, end: Long, x: Int = 0, y: Int = 0) = Piece(finger(), x, y, start, listOf(Stop(x, y, end)), lands = true, lifts = true)
         fun comes(one: Finger, start: Long, end: Long, x: Int = 0, y: Int = 0) = Piece(one, x, y, start, listOf(Stop(x, y, end)), lands = true, lifts = false)

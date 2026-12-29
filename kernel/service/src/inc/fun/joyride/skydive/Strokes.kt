@@ -19,7 +19,11 @@ internal class Strokes(private val fingers: Fingers, private val send: (GestureD
     fun go() {
         while (true) {
             val slice = fingers.next(now()) ?: break
-            if (!send(gesture(slice)) { ok -> fingers.report(slice, ok, now()); go() }) fingers.report(slice, null, now())
+            // Android throws for a place outside the screen, and nobody would catch that on this thread.
+            val gesture = runCatching { gesture(slice) }.getOrNull()
+            if (gesture != null && send(gesture) { ok -> fingers.report(slice, ok, now()); go() }) continue
+            fingers.report(slice, null, now())
+            if (fingers.finished) break
         }
         if (fingers.wake != Long.MAX_VALUE) wake(fingers.wake)
     }

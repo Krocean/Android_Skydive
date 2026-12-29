@@ -81,10 +81,12 @@ class SkydiveWindows : AccessibilityService() {
     private fun root(x: Int, y: Int): AccessibilityNodeInfo? {
         val all = windows
         val box = android.graphics.Rect()
-        all.firstOrNull { it.isFocused }?.root?.takeIf { box.also(it::getBoundsInScreen).contains(x, y) }?.let { return it }
-        // On a split screen the other half has no focus until it is touched.
-        if (bar(all) == null) return null
-        return all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && box.also(it::getBoundsInScreen).contains(x, y) }?.root
+        val focused = all.firstOrNull { it.isFocused }
+        if (bar(all) == null) return focused?.root?.takeIf { box.also(it::getBoundsInScreen).contains(x, y) }
+        // On a split screen the other half has no focus until it is touched. Only the app at this place is asked. The other
+        // one may be busy.
+        fun here(window: AccessibilityWindowInfo) = box.also(window::getBoundsInScreen).contains(x, y)
+        return (focused?.takeIf(::here) ?: all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && here(it) })?.root
     }
 
     /** Whether a finger here lands in a text field. */
@@ -164,12 +166,11 @@ class SkydiveWindows : AccessibilityService() {
             else android.graphics.PointF(screen.left + screen.width() * share, from.y)
     }
 
-    /** Give a window the focus without touching it. Android does so before it asks the window for anything, and
+    /** @return what gives a window the focus without touching it. Android does so before it asks the window for anything, and
      * what this asks for is done already. */
-    fun turn(id: Int): Boolean {
-        val root = windows.firstOrNull { it.id == id }?.root ?: return false
-        root.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
-        return true
+    fun turn(id: Int): (() -> Unit)? {
+        val root = windows.firstOrNull { it.id == id }?.root ?: return null
+        return { root.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id) }
     }
 
     /** The view with the focus in one window. */
@@ -190,6 +191,14 @@ class SkydiveWindows : AccessibilityService() {
         // The app has opened another window since.
         val half = boxes(all)?.getOrNull(side) ?: return false
         return half.contains(x, y) && top.inside(half)
+    }
+
+    /** Whether a finger here lands in this very window. Only the system answers. */
+    fun shows(id: Int, x: Int, y: Int): Boolean {
+        val area = android.graphics.Region()
+        // Fingers go through Joyride's own windows.
+        return windows.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) }?.id == id
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
@@ -266,14 +275,15 @@ class SkydiveWindows : AccessibilityService() {
     private val aside = java.util.concurrent.ThreadPoolExecutor(1, 1, 10, java.util.concurrent.TimeUnit.SECONDS,
         java.util.concurrent.LinkedBlockingQueue()) { Thread(it, "window beside") }.apply { allowCoreThreadTimeOut(true) }
 
-    // The deepest nodes under a point, outermost first.
+    private val AccessibilityNodeInfo.isPage get() = className == "android.webkit.WebView"
+    /** The deepest nodes under a point, outermost first. @param pages whether to look into a web page too. Else that comes last. */
     private fun under(x: Int, y: Int, pages: Boolean = true): List<AccessibilityNodeInfo> {
         val path = mutableListOf<AccessibilityNodeInfo>()
         val box = android.graphics.Rect()
         var node = root(x, y)
         while (node != null && path.size < 60) {
             path.add(node)
-            if (!pages && node.className == "android.webkit.WebView") return emptyList()
+            if (!pages && node.isPage) break
             val from: AccessibilityNodeInfo = node
             node = (from.childCount - 1 downTo 0).firstNotNullOfOrNull { i ->
                 from.getChild(i)?.takeIf { it.isVisibleToUser && box.also(it::getBoundsInScreen).contains(x, y) }
@@ -282,9 +292,14 @@ class SkydiveWindows : AccessibilityService() {
         return path
     }
 
-    /** The list or page that a finger at this point would scroll. */
-    fun scrollable(x: Int, y: Int) = under(x, y).lastOrNull { it.isScrollable }
-        ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }
+    /** What a finger at this point would scroll. @param area the list or page itself
+     * @param page whether a browser has it. True also when nobody says. */
+    class Scroll(val area: android.graphics.Rect?, val page: Boolean)
+    fun scrollable(x: Int, y: Int) = under(x, y).let { path -> Scroll(path.lastOrNull { it.isScrollable }
+        ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }, path.isEmpty() || path.any { it.isPage }) }
+
+    /** Whether a finger here lands on a web page. Null when nobody says. */
+    fun page(x: Int, y: Int) = under(x, y, false).lastOrNull()?.isPage
 
     /** Where the keyboard begins, if it is up. A scroll that starts on it types or does nothing. */
     fun keyboardTop(all: List<AccessibilityWindowInfo> = windows) = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
@@ -356,11 +371,15 @@ class SkydiveWindows : AccessibilityService() {
         if (runCatching { place(x, y, false).item }.getOrNull() != null) lists.edit().putBoolean(app, true).apply()
     }
 
-    /** What a finger here would press. @param item to be asked for the press instead of touching it */
-    class Place(val item: AccessibilityNodeInfo?, val editable: Boolean)
+    /** What a finger here would press. @param item to be asked for the press instead of touching it
+     * @param page whether it is on a web page. Null when nobody says. */
+    class Place(val item: AccessibilityNodeInfo?, val editable: Boolean, val page: Boolean?)
     /** @param fields whether it matters if there is a field. Nothing in a web page is ever asked, and every step into
      * one waits for the browser. */
-    fun place(x: Int, y: Int, fields: Boolean) = under(x, y, fields).let { Place(item(it, x, y), it.lastOrNull()?.isEditable == true) }
+    fun place(x: Int, y: Int, fields: Boolean) = under(x, y, fields).let { path ->
+        val page = if (path.isEmpty()) null else path.any { it.isPage }
+        Place(if (page == true) null else item(path, x, y), path.lastOrNull()?.isEditable == true, page)
+    }
 
     /** The app's own notification or tile. Only the user may press those. */
     fun own(x: Int, y: Int): Boolean {

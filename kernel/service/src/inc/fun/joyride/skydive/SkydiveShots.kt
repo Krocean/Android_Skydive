@@ -224,12 +224,13 @@ internal class Shots(private val limit: Int = 300) {
         val then = shot.grid ?: return Spot.UNKNOWN
         val now = latest?.grid ?: return Spot.UNKNOWN
         fun differs(a: Grid, b: Grid): Boolean? {
-            // A scroll bar at the edge comes and goes by itself.
+            // A scroll bar at the edge comes and goes by itself. What is beyond the half belongs to somebody else.
             val left = (part.left * a.width).toInt() + EDGE; val right = (part.right * a.width).toInt() - EDGE
+            val top = (part.top * a.height).toInt(); val bottom = (part.bottom * a.height).toInt()
             var spread = IntArray(0)
             fun around(by: Int): Float? {
                 spread = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
-                return a.changed(b, maxOf(left, column - by), row - by, minOf(right, column + by + 1), row + by + 1, spread)
+                return a.changed(b, maxOf(left, column - by), maxOf(top, row - by), minOf(right, column + by + 1), minOf(bottom, row + by + 1), spread)
             }
             // On a split screen a pointer waits in each half, and it may have waited here. What lies around it tells.
             val near = around(radius) ?: (if (part === whole) null else around(2 * radius)) ?: return null
@@ -239,7 +240,7 @@ internal class Shots(private val limit: Int = 300) {
             // A row can scroll under an empty part of itself. Its label shows further along the line. A name of
             // two or three letters is some twenty cells, and one digit of a clock less than ten.
             val along = intArrayOf(Int.MAX_VALUE, Int.MAX_VALUE, -1, -1, 0)
-            a.changed(b, left, row - radius, right, row + radius + 1, along)
+            a.changed(b, left, maxOf(top, row - radius), right, minOf(bottom, row + radius + 1), along)
             return near > NEAR || along[4] > LINE || b.slid(a, part.box(b), column, row, radius)
         }
         val changed = differs(then, now)
@@ -253,7 +254,8 @@ internal class Shots(private val limit: Int = 300) {
         if (!changed) return Spot.SAME
         // A control lights up for a moment when it is pressed. A picture taken just then differs from
         // now, but the place looks as it did before the press.
-        if (shot.at - touchedAt in 0..FLASH_MS && then.contrast(now, (part.left * then.width).toInt(), row - radius, (part.right * then.width).toInt(), row + radius + 1) <= FAINT) {
+        if (shot.at - touchedAt in 0..FLASH_MS && then.contrast(now, (part.left * then.width).toInt(), maxOf((part.top * then.height).toInt(), row - radius),
+                (part.right * then.width).toInt(), minOf((part.bottom * then.height).toInt(), row + radius + 1)) <= FAINT) {
             val old = synchronized(sent) { sent.values.lastOrNull { it.at < touchedAt } }?.grid
             if (old != null && differs(old, now) == false) return Spot.SAME
         }

@@ -118,6 +118,8 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     var clear: PointF? = null
         private set
     private var aside = false
+    /** A finger is down where it points. It stays there with it. */
+    var held = false
     /** The last place it went to. */
     val aim get() = destination
     /** The place to go to for the picture to fill a box. */
@@ -273,11 +275,12 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         if (!available) targetChanged(false) else { showIfReady(); stepAside() }
     }
 
-    fun targetChanged(available: Boolean) {
+    /** @param moved another window has come. Otherwise only the focus has gone from one half of a split screen to the other, as
+     * after most presses. */
+    fun targetChanged(available: Boolean, moved: Boolean = true) {
         if (available && !this.available) prepare()
         this.available = available
-        ringAlpha = 0f
-        pulse.stop()
+        if (moved || !available) { ringAlpha = 0f; pulse.stop() }
         if (available || connecting) showIfReady() else { stopIdle(); vanish() }
     }
 
@@ -335,7 +338,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
 
     // The pointer steps aside once nothing has happened for a while, so the model can read under it.
     // At once: every step of a fade is one more picture to send, and holds up a touch that comes just then.
-    private val rest = Runnable { aside = false; if (!connecting) leave() }
+    private val rest = Runnable { aside = false; if (held) stepAside() else if (!connecting) leave() }
     private fun stepAside() {
         removeCallbacks(rest)
         postDelayed(rest, REST_MS)
