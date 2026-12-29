@@ -434,7 +434,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     // Whoever goes on from a place or a field that was never reached may know that or not. When those are in two halves, both
     // are meant.
     let astray = further && aimed.no;
-    let hold = tip?.revision === revision && trail.includes(tip) ? tip.hold : holding();
+    // What is held after the last step that was sent. The phone may be past that one and still at a drag in the other half.
+    // What was refused, or held for too long, is not held any more.
+    const holds = holding();
+    let hold = tip?.revision !== revision ? holds : holds !== undefined || trail.some(step => step.grab) ? tip.hold : undefined;
     let key = press?.order > pressedBy ? press.place?.key : same || fresh ? pressed : undefined;
     if (press?.no && key?.half !== pressed?.half) key = undefined;
     const before = key;
@@ -498,13 +501,13 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     // An act is what a half does at a stretch: a touch, two clicks that make a double click, or a press and the text that
     // goes there. Text that comes in the next message goes on with it if it can. A step that needs both halves is part of
     // none: it waits for the other half, which may be waiting for the end of this.
-    const acts = [...ahead?.acts ?? []], clicked = [];
+    const acts = [...ahead?.acts ?? []], clicked = [...ahead?.clicked ?? []];
     steps.forEach((step, i) => {
       const {half, held, keys} = step, {command} = ready[i], click = types[i] === 'computer.click';
       if (half === undefined) { acts.length = clicked.length = 0; return; }
       if (held) return;
       const last = acts[half];
-      if (keys || step.along ? last?.left && (last.types || !last.begun) : click && clicked[half]) step.act = last;
+      if (keys || step.along ? last?.left && (last.types || !last.begun) : click && clicked[half] && last?.left) step.act = last;
       else if (keys || presses(command) || types[i] === 'computer.scroll') step.act = acts[half] = {half, left:0, types:false, ...Promise.withResolvers()};
       if (step.act) { step.act.left++; step.act.types ||= keys; }
       if (!(PAUSES.has(types[i]) && command.ms <= timing.input.doubleTapLimitMs)) clicked[half] = click;
@@ -514,7 +517,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     keep();
     // The model writes its steps one after the other, and the phone may be at the last one by the time the next one is there.
     for (const [half, step] of rolling) if (goesOn(step)) { rolling.delete(half); void rpc('skydive_more', {stream_id, half}).catch(() => {}); }
-    ahead = {field, acts, revision};
+    ahead = {field, acts, clicked, revision};
     return {steps, alone:!along && steps.every(step => step.half === undefined)};
   }
   /** The scroll that the phone is at in each half, as long as it has not been told that another one follows. */

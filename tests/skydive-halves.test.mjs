@@ -1256,3 +1256,33 @@ test('a picture stays as long as steps wait with it, however many come after it'
     assert.equal(results.at(-1), 'c7 skipped');
   }
 });
+
+test('what comes after a drag is no part of it when the phone is still at the drag', async () => {
+  const {send, open, settle, calls} = await phone({hold:(method, p) => p.phase === 'down' || method === 'click' && p.x === 10 || method === 'type_text'});
+  const done = [send(move(20, below), drag, move(30, below), release)];
+  await settle();
+  done.push(send(move(10, above))); // This is over long before the drag.
+  await settle();
+  done.push(send(move(40, below)), send(click, text('hello')), send(named(10, above)));
+  await settle();
+  const made = () => calls.filter(c => c.method === 'click' || c.method === 'type_text').map(c => c.x ?? c.text);
+  // The press above would take the keys away. It comes before the press below or after the text.
+  assert.deepEqual(made(), [10]);
+  open.find(c => c.phase).end(); await settle();
+  assert.deepEqual(made(), [10]);
+  open.find(c => c.x === 10).end(); await settle();
+  assert.deepEqual(made(), [10, 40, 'hello']);
+  open.at(-1).end();
+  await Promise.all(done);
+});
+
+test('two clicks stay together also when they come one by one', async () => {
+  const {send, open, settle, calls} = await phone({hold:method => method === 'click'});
+  const done = [send(named(10, above))];
+  await settle();
+  done.push(send(move(20, below), click, text('hello')), send(named(10, above)));
+  await settle();
+  for (let i = 0; i < 3; i++) { open.shift().end(); await settle(); await new Promise(resolve => setTimeout(resolve, 100)); }
+  await Promise.all(done);
+  assert.deepEqual(calls.filter(c => c.method !== 'skydive_cursor').map(c => c.x ?? c.text), [10, 10, 20, 'hello']);
+});
