@@ -13,6 +13,9 @@ const WORKING_MS = 20_000;
 const LOOK_MS = 500;
 // It goes by one picture for this long at most. After that no newer one gets through to it.
 const BLIND_MS = 30_000;
+// A film in one half brings thirty new ones a second. A step by one that was forgotten can only be refused, and so can every
+// other one of a model that thinks for longer than they last. The phone keeps as many.
+const PICTURES = 30 * BLIND_MS / 1000;
 // The new picture for whoever tries again is not taken before that.
 const ASK_MS = 30;
 // So many changes from one half to the other, with nothing sent for both, are a habit.
@@ -284,7 +287,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         pictures.set(image.input_video_capture_ntp_ms, frame);
         // A release can still refer to the button-down picture after
         // many intervening video frames. Pin only that one observation.
-        if (pictures.size > (checks ? 300 : 64) + kept.size) for (const old of pictures.keys()) {
+        if (pictures.size > (checks ? PICTURES : 64) + kept.size) for (const old of pictures.keys()) {
           if (kept.has(old) || [...grips].some(grip => grip.stamp === old)) continue;
           pictures.delete(old);
           break;

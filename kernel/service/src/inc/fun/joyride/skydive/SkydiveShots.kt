@@ -128,8 +128,10 @@ internal class Shot(val at: Long, val scene: Long, val grid: Grid?)
 
 internal enum class Spot { SAME, CHANGED, MOVING, UNKNOWN }
 
-/** The last ten seconds of pictures, by the timestamp the model names them with. */
-internal class Shots(private val limit: Int = 300) {
+/** The last pictures, by the timestamp the model names them with.
+ * @param limit thirty seconds of a film. A model that thinks deeply answers by the one it saw when it began, and the script
+ * keeps as many. Each takes about 31 KB. */
+internal class Shots(private val limit: Int = 900) {
     private val sent = LinkedHashMap<Long, Shot>()
     @Volatile var latest: Shot? = null
         private set

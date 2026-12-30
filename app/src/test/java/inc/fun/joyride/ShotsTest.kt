@@ -218,6 +218,13 @@ class ShotsTest {
         assertEquals(Spot.SAME, look(people(0, over = ::bar), people(0, down = 9, over = ::bar), 60, 246))
     }
 
+    @Test fun aFilmDoesNotPushOutThePictureThatTheModelStillThinksAbout() {
+        val s = Shots()
+        val first = grid(list(0))
+        for (at in 0L until 29L * 30) s.sent(at, Shot(at, 1, first))
+        assertNotNull(s[0])
+    }
+
     @Test fun oldPicturesAreForgotten() {
         val s = Shots(3)
         for (at in 1L..5L) s.sent(at, Shot(at, 1, null))

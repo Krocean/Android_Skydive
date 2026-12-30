@@ -1342,6 +1342,15 @@ test('a picture stays as long as steps wait with it, however many come after it'
   }
 });
 
+test('a film in one half does not make the phone forget the picture that the model still thinks about', async () => {
+  const {send, look, stamp, presses, results} = await phone();
+  const seen = stamp();
+  // Thirty pictures a second, for 29 seconds.
+  for (let i = 0; i < 29 * 30; i++) await look();
+  await send.at(seen, move(20, below), click, move(10, above), click);
+  assert.deepEqual([presses(), results.every(r => r.endsWith('succeeded'))], [[[20, below], [10, above]], true]);
+});
+
 test('what comes after a drag waits for that and not for the other half', async () => {
   const {send, open, settle, calls} = await phone({hold:(method, p) => p.phase === 'down' || method === 'click' && p.x === 10 || method === 'type_text'});
   const done = [send(move(20, below), drag, move(30, below), release)];
