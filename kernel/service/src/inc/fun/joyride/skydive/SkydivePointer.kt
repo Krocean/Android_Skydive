@@ -363,6 +363,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     /** It would lie on words. It goes to where it waits, or away until the next move. */
     fun hide() {
         removeCallbacks(rest)
+        aside = false
         destination?.let { if (waits == null) { tip.set(it); start.set(it) } }
         leave()
     }
