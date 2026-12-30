@@ -1,6 +1,9 @@
 // Desktop wire format. Keep partial updates, safety holds and result receipts
 // independent of device RPCs. Only a complete ready command can reach execute.
 
+// An error this soon after an answer that came before an earlier one is about that.
+const MINDS_MS = 4000;
+
 // Only errors from local decoding can be recovered without uncertainty
 // about whether Android has already acted. RPC and envelope errors are fatal.
 export class InvalidCommand extends Error {}
@@ -327,12 +330,36 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   const halves = [{}, {}];
   // The steps of both that have not begun, in the order they were sent.
   const line = new Set();
-  // Two halves finish in their own time. Answers still leave in the order the steps came.
-  const outbox = [];
+  // Two halves finish in their own time, and neither keeps back what the other has to say. In each half the answers leave in
+  // the order its steps came. What needs both, or none, has its place in both.
+  const outbox = halves.map(() => []);
+  // The desktop has one pointer, and there every answer leaves in the order of the steps. Where an error would end the session,
+  // that stays so.
+  let orderly = !endVoiceTurn, reserved = 0, overtook = -Infinity;
+  function reserve(own) {
+    const slot = {own:own.length && !orderly ? own : [...halves.keys()], order:++reserved};
+    for (const n of slot.own) outbox[n].push(slot);
+    return slot;
+  }
+  const next = () => outbox.map(([first]) => first).find(slot => slot?.send && slot.own.every(n => outbox[n][0] === slot));
   function answer(slot, send) {
     slot.send = send;
-    while (outbox[0]?.send) outbox.shift().send();
+    for (let first; (first = next());) {
+      for (const n of first.own) outbox[n].shift();
+      if (outbox.some(([other]) => other?.order < first.order)) overtook = now();
+      first.send();
+    }
   }
+  /** The service has turned something down. When that can have been an answer that has overtaken another one, none does from now on.
+   * Says whether that is new. */
+  function minds() {
+    if (orderly || !(now() - overtook < MINDS_MS)) return false;
+    orderly = true;
+    manners.note?.('in turn');
+    return true;
+  }
+  /** A command that comes again is not done again. When its turn comes, it is known how it went. */
+  const repeat = ({id, slot}, report) => answer(slot, () => { const before = completed.get(id); if (before) report(before, false); });
   function tell(step, result, report) {
     step.told = now();
     report(result, false);
@@ -402,14 +429,9 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     tail = current;
     busy++;
     waiting += ready.length;
-    const jobs = ready.map(({id, command, stamp, senseless, again, lost}, i) => {
-      const step = steps[i], {half, place, after} = step;
-      const slot = {};
-      outbox.push(slot);
-      if (again) {
-        answer(slot, () => { const before = completed.get(id); if (before) report(before, false); });
-        return;
-      }
+    const jobs = ready.map((entry, i) => {
+      const {id, command, stamp, senseless, again, lost, slot} = entry, step = steps[i], {half, place, after} = step;
+      if (again) return repeat(entry, report);
       const own = step.own.map(n => halves[n]);
       const before = (after ? halves : own).map(h => h.end);
       const fresh = () => started === revision && !step.off;
@@ -513,6 +535,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       }
       heed(ready, steps, lost);
     }
+    if (report) ready.forEach((entry, i) => { entry.slot = reserve(steps[i].own); });
     // A stop never waits, but whoever comes next waits for the steps before it in this message.
     if (full || empty || ends && busy) return deliver(ready, report, started, false, steps);
     if (!alone) return spread(ready, steps, report, started);
@@ -554,7 +577,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     const results = [];
     const wheel = new Set();
     // Only consecutive ready commands in this delivery can form a double tap.
-    let tap, step;
+    let tap, step, slot;
     function acknowledge(command_id, status, terminal = false, code = 'invalid_command') {
       const about = step;
       const result = {command_id, status};
@@ -563,18 +586,15 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       completed.set(command_id, result);
       if (status !== 'succeeded') deny(about);
       if (!report) results.push(result);
-      else if (occupied && !terminal && outbox.length) {
-        // Two halves may never be idle at once. This is told after what was sent before it.
-        const slot = {};
-        outbox.push(slot);
-        answer(slot, () => tell(about, result, report));
-      } else if (occupied && !terminal) {
+      else if (terminal) { report(result, terminal); if (slot) answer(slot, () => {}); }
+      // Two halves may never be idle at once. This is told after what was sent before it.
+      else if (slot) answer(slot, () => tell(about, result, report));
+      else if (occupied) {
         // Keep unrelated input out of the gesture. Don't report a skipped
         // command ahead of the gesture still being dispatched.
-        if (deferredReports.length >= 128 && !inOrder) throw Error('Command session limit reached');
+        if (deferredReports.length >= 128) throw Error('Command session limit reached');
         deferredReports.push(() => tell(about, result, report));
-      } else if (terminal) report(result, terminal);
-      else tell(about, result, report);
+      } else tell(about, result, report);
     }
     // Revoke input before returning an answer, even if this batch also
     // contains an action after the label. Never replay those actions.
@@ -587,15 +607,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     try {
       for (const [i, {id, command, stamp, terminal, senseless, again, lost}] of ready.entries()) {
         step = steps[i];
+        slot = ready[i].slot;
         line.delete(step);
         if (!occupied) for (const h of halves) h.step = step;
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         const previousTap = tap;
         tap = undefined;
         if (again) {
-          // Without an answer yet it is still being done.
-          const before = completed.get(id);
-          if (before) acknowledge(id, before.status, false, before.code);
+          if (slot) repeat(ready[i], report);
           continue;
         }
         if (senseless) {
@@ -652,7 +671,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       if (!--busy) for (const send of deferredReports.splice(0)) send();
     }
   }
-  return {receive, interrupt, refuse, get paused() { return checks.size > 0; },
+  return {receive, interrupt, refuse, minds, get paused() { return checks.size > 0; },
     /** The model has begun a command and not finished it. */
     get writing() { return [...pending.values()].some(Boolean); }, get revision() { return revision; }, get calls() { return calls; }};
 }

@@ -61,7 +61,7 @@ const MISHAPS = 12;
 const REMARK_MS = 4000;
 
 export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel, clock,
-  pace = {}, note, look}) {
+  pace = {}, note, look, minds}) {
   if (!voice) validate(instruction);
   else if (instruction !== undefined) throw Error('Voice requires an empty initial instruction');
   let id, receipt, active = false, ended = false, disconnected = false;
@@ -93,8 +93,9 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       hushed = true;
       return note?.('remark refused');
     }
-    // The offer promised this phone's clock on every result. If that is what the service minds, go on without.
-    if (clock && (name === 'invalid_event' || /timestamp|invalid|value/.test(error.message))) clock = undefined;
+    // The offer promised this phone's clock on every result. If that is what the service minds, go on without. But an answer that
+    // has just overtaken another one is the likelier reason.
+    if (!minds?.() && clock && (name === 'invalid_event' || /timestamp|invalid|value/.test(error.message))) clock = undefined;
     redirect();
     look?.();
   }

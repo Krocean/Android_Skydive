@@ -891,5 +891,5 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     await rpc('skydive_label', {stream_id, input_window:picture.input_window, text});
   }
   function audio() { active(); return rpc('skydive_audio', {stream_id}); }
-  return {next, audio, announce, requestKeyFrame, execute:input => execute(input), receive, redirect, stop};
+  return {next, audio, announce, requestKeyFrame, execute:input => execute(input), receive, redirect, minds:events.minds, stop};
 }

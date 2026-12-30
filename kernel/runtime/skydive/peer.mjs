@@ -52,7 +52,7 @@ async function start(config) {
     voice, instruction:voice ? undefined : config.task,
     send:event => sendMessage(JSON.stringify(event)), ready:activate, close:finish,
     redirect:stream.redirect, linkChanged:() => stream.redirect({forgetPictures:true}),
-    commands:stream.receive, onLabel:stream.announce, clock:phoneClock,
+    commands:stream.receive, minds:stream.minds, onLabel:stream.announce, clock:phoneClock,
     pace:timing.transport, note:noteEvent, look:() => dispatch(++serial, 'skydive_look', '{}'),
   });
   session.answer({session:{id:config.id},transport:{type:'webrtc',sdp:'native'}});

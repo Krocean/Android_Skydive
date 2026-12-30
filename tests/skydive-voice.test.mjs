@@ -4,11 +4,11 @@ import timing from '../kernel/runtime/skydive/timing.json' with {type:'json'};
 import {typedSession} from '../kernel/runtime/skydive/session.mjs';
 
 // The call as the app makes it: by voice, with paced results.
-async function call(commands = (_, report) => report({command_id:'one', status:'succeeded'})) {
+async function call(commands = (_, report) => report({command_id:'one', status:'succeeded'}), more = {}) {
   const sent = [], calls = [], notes = [];
   const client = typedSession({voice:true, send:event => sent.push(event), ready:() => calls.push('ready'),
     close:error => calls.push('close ' + (error?.code ?? 'plainly')), redirect:() => calls.push('redirect'), look:() => calls.push('look'),
-    linkChanged:() => {}, commands, clock:() => 1500.25, pace:timing.transport, note:what => notes.push(what)});
+    linkChanged:() => {}, commands, clock:() => 1500.25, pace:timing.transport, note:what => notes.push(what), ...more});
   const receive = event => client.receive(typeof event === 'string' ? event : JSON.stringify(event));
   client.answer({session:{id:'one'}, transport:{type:'webrtc', sdp:'test'}});
   await receive({type:'session.created', session:{id:'one'}});
@@ -96,6 +96,19 @@ test('a service that minds the time gets results without it', async t => {
   t.mock.timers.tick(25);
   await receive(batch);
   assert.deepEqual(sent.map(m => 'timestamp' in m.results[0]), [true, false]);
+});
+
+test('a service that minds the order of the results still gets their time', async t => {
+  t.mock.timers.enable({apis:['setTimeout', 'Date'], now:1_000_000});
+  let overtook = true;
+  const {receive, sent} = await call(undefined, {minds:() => { const was = overtook; overtook = false; return was; }});
+  await receive(batch);
+  for (const timed of [true, false]) {
+    await receive({type:'error', error:{code:'invalid_event', message:'timestamp'}});
+    t.mock.timers.tick(25);
+    await receive(batch);
+    assert.equal('timestamp' in sent.at(-1).results[0], timed);
+  }
 });
 
 test('a word from the phone drops nothing, and a service that does not want it gets no more', async () => {

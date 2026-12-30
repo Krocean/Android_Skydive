@@ -45,6 +45,8 @@ const label = value => ({type:'computer.label', text:value});
 const refuse = x => (method, p) => !(method === 'click' && p.x === x);
 const named = (x, y) => ({...click, x:{absolute:x}, y:{absolute:y}});
 const both = [[0, 0, 960, 1030], [0, 1050, 960, 2080]];
+// Each half answers when it is done. Only the steps of one half are answered in the order they were sent.
+const sorted = results => results.toSorted((a, b) => a.match(/\d+/) - b.match(/\d+/));
 
 test('one half does not wait for the other', async () => {
   const {send, open, presses, results, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above});
@@ -52,14 +54,70 @@ test('one half does not wait for the other', async () => {
   await settle();
   // The upper app has not answered yet. The lower one is already through.
   assert.deepEqual(presses(), [[10, above], [20, below], [30, below]]);
-  // What is known is told in the order it was asked.
-  assert.deepEqual(results, ['c1 succeeded']);
+  // What is known is told, in the order it was asked of that half.
+  assert.deepEqual(results, [1, 3, 4, 5, 6].map(n => `c${n} succeeded`));
   open.shift().end();
   await settle();
   open.shift().end();
   await done;
   assert.deepEqual(presses()[3], [40, above]);
-  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7, 8].map(n => `c${n} succeeded`));
+  assert.deepEqual(results.slice(5), [2, 7, 8].map(n => `c${n} succeeded`));
+});
+
+test('one half does not keep back the answers of the other', async () => {
+  const {send, open, calls, results, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above});
+  const done = [send(move(10, above), click, move(11, above))];
+  await settle();
+  done.push(send(move(20, below), click), send(move(30, below), press('cmd+c'), move(31, below)));
+  await settle();
+  // The upper app may take its time. That is no news about the lower one, and whoever works there need not wait for it.
+  assert.deepEqual(results, ['c1', 'c4', 'c5', 'c6'].map(id => id + ' succeeded'));
+  open.shift().end();
+  await Promise.all(done);
+  // A copy needs both, and so its answer has a place in both.
+  assert.deepEqual(results.slice(4), ['c2', 'c3', 'c7', 'c8'].map(id => id + ' succeeded'));
+  assert.equal(calls.filter(c => c.method === 'press_key').length, 1);
+});
+
+test('a half that was refused goes on as soon as the model knows, whatever the other one is at', async () => {
+  const {send, look, open, presses, results, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above, answer:refuse(20)});
+  const done = [send(move(10, above), click), send(move(20, below), click, text('hello'))];
+  await settle();
+  assert.deepEqual(results, ['c1 succeeded', 'c3 succeeded', 'c4 skipped', 'c5 skipped']);
+  heard(); await look();
+  done.push(send(move(30, below), click));
+  await settle();
+  assert.deepEqual([presses().at(-1), results.at(-1)], [[30, below], 'c7 succeeded']);
+  open.shift().end();
+  await Promise.all(done);
+});
+
+test('once the service has turned down an answer that came before an earlier one, they leave in the order of the steps', async () => {
+  const {stream, send, open, results, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above});
+  // Nothing has overtaken anything yet. So that is not what it minds.
+  assert.equal(stream.minds(), false);
+  const done = [send(move(10, above), click, move(20, below), click)];
+  await settle();
+  assert.deepEqual(results, ['c1', 'c3', 'c4'].map(id => id + ' succeeded'));
+  assert.deepEqual([stream.minds(), stream.minds()], [true, false]);
+  done.push(send(move(21, below), click), send(move(11, above), click, move(22, below)));
+  await settle();
+  assert.equal(results.length, 3);
+  open.shift().end(); await settle();
+  assert.deepEqual(results.slice(3), ['c2', 'c5', 'c6', 'c7'].map(id => id + ' succeeded'));
+  open.shift().end();
+  await Promise.all(done);
+  assert.deepEqual(results.slice(7), ['c8', 'c9'].map(id => id + ' succeeded'));
+});
+
+test('an error long after such an answer is about something else', async () => {
+  const {stream, send, open, settle} = await phone({hold:(method, p) => method === 'click' && p.y === above});
+  const done = send(move(10, above), click, move(20, below), click);
+  await settle();
+  heard(5_000);
+  assert.equal(stream.minds(), false);
+  open.shift().end();
+  await done;
 });
 
 test('without a split screen every step waits for the one before', async () => {
@@ -76,7 +134,7 @@ test('a refusal in one half stops only that half', async () => {
   const {send, presses, results} = await phone({answer:(method, p) => !(method === 'click' && p.x === 10)});
   await send(move(10, above), click, move(20, below), click, move(11, above), click, move(21, below), click);
   assert.deepEqual(presses(), [[10, above], [20, below], [21, below]]);
-  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 succeeded', 'c4 succeeded', 'c5 skipped', 'c6 skipped', 'c7 succeeded', 'c8 succeeded']);
+  assert.deepEqual(sorted(results), ['c1 succeeded', 'c2 skipped', 'c3 succeeded', 'c4 succeeded', 'c5 skipped', 'c6 skipped', 'c7 succeeded', 'c8 succeeded']);
   // Once the model has heard of it, it starts afresh.
   heard();
   await send(move(12, above), click);
@@ -126,8 +184,8 @@ test('a half stays closed until the model can know of the refusal', async () => 
   const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.x === 10, answer:refuse(20)});
   const done = send(move(10, above), click, move(20, below), click);
   await settle();
-  // The answer waits for its turn.
-  assert.deepEqual(results, ['c1 succeeded']);
+  // It has been told, but this was on its way already.
+  assert.deepEqual(results, ['c1 succeeded', 'c3 succeeded', 'c4 skipped']);
   const more = send(move(900, below), click);
   await settle();
   open.shift().end();
@@ -160,7 +218,7 @@ test('text does not wait for a pause in the other half', async () => {
   assert.deepEqual(work(calls), ['click below', 'click above', 'hello above', 'enter above']);
   await done;
   assert.equal(work(calls).at(-1), 'click below');
-  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
+  assert.deepEqual(sorted(results), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
 });
 
 // Steps after which something follows at once.
@@ -334,7 +392,7 @@ test('text that is not taken stops only its half', async () => {
   const {send, calls, results} = await phone({answer:method => method === 'type_text' ? 'failed' : true});
   await send(move(10, above), click, text('hello'), press('Return'), move(20, below), click, click);
   assert.deepEqual(work(calls).sort(), ['click above', 'click below', 'click below', 'hello above']);
-  assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 failed', 'c4 skipped', 'c5 succeeded', 'c6 succeeded', 'c7 succeeded']);
+  assert.deepEqual(sorted(results), ['c1 succeeded', 'c2 succeeded', 'c3 failed', 'c4 skipped', 'c5 succeeded', 'c6 succeeded', 'c7 succeeded']);
 });
 
 test('what was selected in one half is still asked for when the other one has gone on', async () => {
@@ -379,7 +437,7 @@ test('a click does not go where the pointer never got', async () => {
   // The text is for the lower half, and is still being typed when the model hears that the pointer is not in the upper one.
   const done = send(move(20, below), click, move(10, above), text('hello'));
   await settle();
-  assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 skipped']);
+  assert.deepEqual(sorted(results), ['c1 succeeded', 'c2 succeeded', 'c3 skipped']);
   heard();
   const more = send(click);
   await settle();
@@ -582,7 +640,7 @@ test('a drag that stays in one half leaves the other one free', async () => {
   assert.equal(calls.find(c => c.phase === 'down').half, true);
   open.shift().end();
   await done;
-  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7].map(n => `c${n} succeeded`));
+  assert.deepEqual(sorted(results), [1, 2, 3, 4, 5, 6, 7].map(n => `c${n} succeeded`));
 });
 
 test('two drags go on at the same time', async () => {
@@ -598,7 +656,7 @@ test('two drags go on at the same time', async () => {
   // Each finger is lifted by its own number.
   assert.deepEqual(calls.filter(c => c.phase === 'up').map(c => c.gesture_id), downs.map(c => c.gesture_id));
   assert.equal(calls.filter(c => c.phase === 'cancel').length, 0);
-  assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
+  assert.deepEqual(sorted(results), [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
 });
 
 test('a drag whose steps come one by one goes on beside the other half', async () => {
@@ -638,7 +696,7 @@ test('a question in the middle of a drag leaves the finger where it is', async (
     if (together) await send(...steps);
     else await Promise.all(steps.map(step => send(step)));
     assert.deepEqual(calls.filter(c => c.method === 'drag').map(c => c.phase), ['down', 'move', 'up']);
-    assert.deepEqual(results.map(r => r.split(' ')[1]), [...Array(6).fill('succeeded'), 'failed', 'succeeded', 'succeeded']);
+    assert.deepEqual(sorted(results).map(r => r.split(' ')[1]), [...Array(6).fill('succeeded'), 'failed', 'succeeded', 'succeeded']);
   }
 });
 
@@ -708,7 +766,7 @@ test('a refusal takes only the finger of its half away', async () => {
   open.shift().end();
   await done;
   assert.deepEqual(calls.filter(c => c.phase === 'up').map(c => c.gesture_id), [lower]);
-  assert.deepEqual(results.map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'skipped', 'skipped']);
+  assert.deepEqual(sorted(results).map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'skipped', 'skipped']);
 });
 
 test('no finger stays down when the rest of its way is called off', async () => {
@@ -739,7 +797,7 @@ test('a finger that is held for too long goes, and the other half goes on', asyn
   open.shift().end();
   await done;
   assert.equal(calls.filter(c => c.phase === 'up').length, 0);
-  assert.deepEqual(results.map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'succeeded', 'succeeded', 'succeeded', 'succeeded']);
+  assert.deepEqual(sorted(results).map(r => r.split(' ')[1]), ['succeeded', 'succeeded', 'succeeded', 'skipped', 'skipped', 'succeeded', 'succeeded', 'succeeded', 'succeeded']);
 });
 
 test('a stop takes both fingers away', async () => {
@@ -1161,9 +1219,7 @@ test('a press does not go to the other half when the move before it was left out
   const done = [move(10, above), click, move(20, below), click, move(30, above)].map(step => send(step));
   await settle();
   open.find(call => call.x === 10).end(); await settle();
-  // The answer for the last move waits for the press below.
-  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 succeeded']);
-  heard();
+  assert.deepEqual(results, ['c1 succeeded', 'c3 succeeded', 'c2 skipped', 'c5 skipped']);
   for (const step of [click, text('John')]) done.push(send(step));
   await settle();
   open.find(call => call.x === 20).end();
@@ -1211,15 +1267,18 @@ test('a question that is taken back before its turn is not asked', async () => {
 });
 
 test('a stop is answered in its turn, and not only when both halves have nothing left to do', async () => {
-  const {send, open, settle, results} = await phone({hold:method => method === 'click'});
-  const done = [send(move(10, above), click)];
-  await settle();
-  done.push(send(stop), send(move(20, below), click));
-  await settle();
-  open.shift().end(); await settle();
-  assert.ok(results.includes('c3 succeeded'), results.join(', ')); // The press below is still under way.
-  open.shift().end();
-  await Promise.all(done);
+  // Something is under way in one half, or in both.
+  for (const first of [click, press('cmd+c')]) {
+    const {send, open, settle, results} = await phone({hold:method => ['click', 'press_key'].includes(method)});
+    const done = [send(move(10, above), first)];
+    await settle();
+    done.push(send(stop), send(move(20, below), click));
+    await settle();
+    open.shift().end(); await settle();
+    assert.ok(results.includes('c3 succeeded'), results.join(', ')); // The press below is still under way.
+    open.shift().end();
+    await Promise.all(done);
+  }
 });
 
 test('words that name no picture belong to the half of the pointer', async () => {
