@@ -87,7 +87,7 @@ class SkydiveWindows : AccessibilityService() {
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> news++
         }
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && event.className == "android.widget.EditText") active.focused(event.windowId)
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED && event.className == "android.widget.EditText") active.focused(event.windowId) { event.source }
         when (event.eventType) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> active.interruptInput()
             // A password field must stop the pictures at once. A page says only where the cursor is now.
