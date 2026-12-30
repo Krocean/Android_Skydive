@@ -241,7 +241,7 @@ class SkydiveWindows : AccessibilityService() {
         if (known >= 0) return known == side
         // The app has opened another window since. Or somebody else has, and whoever looks may not have come to it yet.
         val half = boxes(all)?.getOrNull(side) ?: return false
-        return half.contains(x, y) && top.inside(half) && into(top)?.let { !it.barred && (led || it.app == target.panes.getOrNull(side)?.app) } == true
+        return half.contains(x, y) && top.inside(half) && into(top)?.let { !it.barred && (led || it.app == target.app(side)) } == true
     }
 
     /** Something that lies over the apps and belongs to none of them: a message, a question, the shade, a bubble. The bars along the
@@ -693,8 +693,8 @@ class SkydiveWindows : AccessibilityService() {
         fun pane(x: Float, y: Float) = panes.getOrNull(side(x, y))
         /** Its number. -1 beside both. */
         fun side(x: Float, y: Float) = panes.indexOfFirst { it.box.contains(x.toInt(), y.toInt()) }
-        /** The apps in front, each in its place. */
-        val apps get() = if (panes.isEmpty()) listOf(app) else panes.map { it.app }
+        /** The one in this half, or in front of everything. */
+        fun app(side: Int) = if (panes.isEmpty()) app else panes.getOrNull(side)?.app
         /** Whether the same windows are in front. In a split screen the focus goes back and forth between two of them. */
         fun beside(other: Target) = if (panes.isEmpty() || other.panes.isEmpty()) id == other.id && app == other.app
             else panes.map { it.id to it.app } == other.panes.map { it.id to it.app }
