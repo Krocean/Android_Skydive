@@ -46,6 +46,8 @@ private fun inkColor(name: String): Int = when (name.lowercase()) {
 internal class SkydiveInk @JvmOverloads constructor(
     context: Context,
     private val clock: () -> Long = SystemClock::uptimeMillis,
+    /** How tall the status bar is. No app draws there. */
+    private val bar: () -> Int = { 0 },
     /** Where the tip of the pen is now. */
     private val pen: (Float, Float) -> Unit = { _, _ -> },
 ) : View(context) {
@@ -60,7 +62,7 @@ internal class SkydiveInk @JvmOverloads constructor(
     }
     private val marks = InkMarks<Mark>()
     private val d = resources.displayMetrics.density
-    private val safeTop = 44 * d
+    private val safeTop get() = bar().toFloat()
     /** When the hand is free for the next line. */
     private var free = 0L
     private var guided = false

@@ -25,7 +25,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         setFitInsetsTypes(0)
         layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     }
-    private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
+    /** How tall the status bar is. It is as tall as a camera in it, so it changes when the screen turns or unfolds. */
+    @Volatile private var topInset = barred()
+    private fun barred() = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
     /** What is said about one half of a split screen. The other half has words of its own, and neither takes the place or the time
      * of the other. A whole screen has the first. */
@@ -51,7 +53,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private fun side(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) 1 else 0
     private fun hand(x: Float, y: Float) = pointers[side(x, y)]
     /** Each hand draws with a pen of its own, at the same time as the other one. A line is of the hand that begins it. */
-    private val inks = pointers.map { one -> SkydiveInk(ax) { x, y -> one.trace(x, y); aside(one) } }
+    private val inks = pointers.map { one -> SkydiveInk(ax, bar = { topInset }) { x, y -> one.trace(x, y); aside(one) } }
     private fun marks() = inks.flatMap { it.boxes() }
     // The watcher is below these two, and hears nothing of a finger on them.
     private val sign = SkydiveSign(ax, topInset, keys, { at -> met(at); touched(false) }) { covered() }
@@ -101,7 +103,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         for (one in pointers) addView(one, MATCH_PARENT, MATCH_PARENT)
         for (one in words) addView(one.banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); for (one in words) one.banner.dismiss(); inks.forEach(SkydiveInk::clear) }
+            if (oldR > oldL && r - l != oldR - oldL) post { topInset = barred(); sign.place(topInset); for (one in words) one.banner.dismiss(); inks.forEach(SkydiveInk::clear) }
         }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.

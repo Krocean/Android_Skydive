@@ -35,16 +35,13 @@ internal interface SessionKeys {
 /** Says in the status bar what Joyride is doing. Besides the cursor nothing else stays on the screen, and there it
  * hides no app. A tap ends the session, a long press turns the microphone off or on. It also puts the model's rare
  * questions to the user. Only a real finger or a screen reader can press any of it, never the model. */
-internal class SkydiveSign(private val ax: AccessibilityService, private val topInset: Int, private val keys: SessionKeys?,
+internal class SkydiveSign(private val ax: AccessibilityService, private var topInset: Int, private val keys: SessionKeys?,
     private val touched: (at: Long) -> Unit, private val moved: () -> Unit) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private val density = ax.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).roundToInt()
-    private val tall = maxOf(topInset, dp(24))
+    private val tall get() = maxOf(topInset, dp(24))
     private val words = TextView(ax).apply {
-        // Grows with the user's text size as far as the status bar has room.
-        val wanted = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, ax.resources.displayMetrics)
-        setTextSize(TypedValue.COMPLEX_UNIT_PX, minOf(wanted, (tall - dp(6)) / 1.5f))
         maxLines = 1
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         includeFontPadding = false
@@ -104,9 +101,6 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
         // The words stay inside the status bar. The place to press is as large as a finger needs.
         addView(FrameLayout(ax).apply { addView(words, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER)) },
             FrameLayout.LayoutParams(WRAP_CONTENT, tall, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-        // The two words that take turns all the time need the same room. A window of another size is a new one to Android.
-        minimumWidth = maxOf(dp(56), listOf(R.string.state_listening, R.string.state_working).maxOf {
-            kotlin.math.ceil(words.paint.measureText(ax.getString(it))).toInt() + words.paddingLeft + words.paddingRight })
         words.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         if (keys == null) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO else {
             isClickable = true
@@ -131,6 +125,18 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
         layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
     }
 
+    /** The words fill the status bar as it is now. */
+    private fun fit() {
+        // Grows with the user's text size as far as the status bar has room.
+        val wanted = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f, ax.resources.displayMetrics)
+        words.setTextSize(TypedValue.COMPLEX_UNIT_PX, minOf(wanted, (tall - dp(6)) / 1.5f))
+        // The two words that take turns all the time need the same room. A window of another size is a new one to Android.
+        sign.minimumWidth = maxOf(dp(56), listOf(R.string.state_listening, R.string.state_working).maxOf {
+            kotlin.math.ceil(words.paint.measureText(ax.getString(it))).toInt() + words.paddingLeft + words.paddingRight })
+        (words.parent as View).let { it.layoutParams = it.layoutParams.apply { height = tall } }
+    }
+    init { fit() }
+
     fun attach() = wm.addView(sign, layout(WRAP_CONTENT, maxOf(tall, dp(48)), if (keys == null) FLAG_NOT_TOUCHABLE else 0).apply {
         x = beside()
         title = "Autofriend state"
@@ -145,8 +151,10 @@ internal class SkydiveSign(private val ax: AccessibilityService, private val top
     }
 
     /** The screen turned. */
-    fun place() {
-        if (sign.isAttachedToWindow) wm.updateViewLayout(sign, (sign.layoutParams as WindowManager.LayoutParams).apply { x = beside() })
+    fun place(top: Int) {
+        topInset = top
+        fit()
+        if (sign.isAttachedToWindow) wm.updateViewLayout(sign, (sign.layoutParams as WindowManager.LayoutParams).apply { x = beside(); height = maxOf(tall, dp(48)) })
     }
 
     private var shown = 0
