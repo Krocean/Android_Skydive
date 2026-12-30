@@ -65,14 +65,15 @@ class SkydiveWindows : AccessibilityService() {
         when (event.eventType) { AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> note(event) }
         val active = SkydiveForeground.active ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowId != park) {
-            val came = event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ADDED != 0
+            val added = event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ADDED != 0
+            val came = added && windows.none { it.id == event.windowId && it.home != it.id }
             if (came) {
                 arrivals++
                 arrivedAt = android.os.SystemClock.uptimeMillis()
                 main.removeCallbacks(settle)
                 main.postDelayed(settle, SETTLES_MS + 1)
             }
-            if (came || event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0) active.arrived(event.windowId, came)
+            if (added || event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0) active.arrived(event.windowId, came)
         }
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> news++
@@ -157,15 +158,21 @@ class SkydiveWindows : AccessibilityService() {
             .takeIf { it.none { half -> half.isEmpty } }
     }
     private val AccessibilityWindowInfo.isApp get() = type == AccessibilityWindowInfo.TYPE_APPLICATION && displayId == 0 && !isInPictureInPictureMode
+    /** The window that this one belongs to, or itself. The handle below a cursor or a list of suggestions only lies over it, and leaves
+     * it the focus and all fingers beside. Behind a menu, which wants both, Android does not list it, and so does not name it here. */
+    private val AccessibilityWindowInfo.home get() = parent?.id ?: id
     /** The keyboard pushes both halves up, one of them half way out of the screen. What is left of it counts. */
     private fun AccessibilityWindowInfo.inside(half: android.graphics.Rect) = android.graphics.Rect().also(::getBoundsInScreen).let {
         it.intersect(getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds) && half.contains(it.centerX(), it.centerY()) }
+
+    /** The window in front in one half. */
+    private fun foremost(all: List<AccessibilityWindowInfo>, half: android.graphics.Rect) = all.firstOrNull { it.isApp && it.home == it.id && it.inside(half) }
 
     /** The app in front, or both on a split screen, with "" for a half that has none yet. Empty while they come and go. */
     fun apps(): List<String> {
         val all = windows
         val halves = boxes(all) ?: return listOfNotNull(app())
-        return halves.map { half -> all.firstOrNull { it.isApp && it.inside(half) }?.root?.packageName?.toString().orEmpty() }
+        return halves.map { half -> foremost(all, half)?.root?.packageName?.toString().orEmpty() }
     }
     fun app() = windows.firstOrNull { it.isApp && it.isFocused }?.root?.packageName?.toString()
 
@@ -217,7 +224,7 @@ class SkydiveWindows : AccessibilityService() {
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return side < 0
         if (top.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return typing
         if (!top.isApp) return false
-        val known = target.panes.indexOfFirst { it.id == top.id }
+        val known = target.panes.indexOfFirst { it.id == top.home }
         if (known >= 0) return known == side
         // The app has opened another window since. Or somebody else has, and whoever looks may not have come to it yet.
         val half = boxes(all)?.getOrNull(side) ?: return false
@@ -239,12 +246,12 @@ class SkydiveWindows : AccessibilityService() {
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(half.centerX(), half.centerY()) }?.isApp == false }
     }
 
-    /** Whether a finger here lands in this very window. Only the system answers. */
+    /** Whether a finger here lands in this window, or in one that belongs to it. Only the system answers. */
     fun shows(id: Int, x: Int, y: Int): Boolean {
         val area = android.graphics.Region()
         // Fingers go through Joyride's own windows.
         return windows.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
-            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) }?.id == id
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) }?.home == id
     }
 
     /** The window at a place on a screen that is whole. Only the system answers, unless that is not the one in front.
@@ -255,7 +262,7 @@ class SkydiveWindows : AccessibilityService() {
         val area = android.graphics.Region()
         val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || it.isAbove()) &&
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return front
-        return top.id.takeIf { it == front || top.isApp && into(top)?.barred == false }
+        return top.id.takeIf { top.home == front || top.isApp && into(top)?.barred == false }
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
@@ -282,8 +289,8 @@ class SkydiveWindows : AccessibilityService() {
         val new = all.filter { it.id != park && it.id !in familiar }
         if (covered(all) || all.any { locked(it.id) } || new.any { it.isApp && into(it)?.barred == true }) { hidden = true; return null }
         val halves = boxes(all) ?: return null
-        val windows = halves.map { half -> all.firstOrNull { it.isApp && it.inside(half) } ?: return null }
-        if (new.isNotEmpty() || windows[0].id == windows[1].id) return null
+        val windows = halves.map { half -> foremost(all, half) ?: return null }
+        if (new.any { it.home == it.id } || windows[0].id == windows[1].id) return null
         val other = aside.submit<Inside?> { into(windows[1]) }
         val insides = listOf(into(windows[0]), runCatching { other.get() }.getOrNull())
         if (insides.any { it?.barred == true }) { hidden = true; return null }
@@ -303,7 +310,7 @@ class SkydiveWindows : AccessibilityService() {
     }
 
     private fun far(all: List<AccessibilityWindowInfo>, focused: AccessibilityWindowInfo, half: android.graphics.Rect) =
-        all.firstOrNull { it.isApp && it.inside(half) }.takeIf { it?.id != focused.id }
+        foremost(all, half).takeIf { it?.id != focused.id }
 
     /** What a window beside the focused one shows. @param barred it is not for the model
      * @param editor the field that has the keys as soon as the window has the focus */
@@ -688,7 +695,7 @@ class SkydiveWindows : AccessibilityService() {
         if (all.any { it.id != focused.id && locked(it.id) }) { hidden = true; return null }
         // The picture shows both halves. What the model may not see in one of them hides the whole screen.
         val panes = panes(all, focused, pkg, beside) ?: return null
-        alone = panes.isNotEmpty() && all.count { it.isApp } == panes.size && !covered(all)
+        alone = panes.isNotEmpty() && all.count { it.isApp && it.home == it.id } == panes.size && !covered(all)
         if (alone && calm) familiar = all.mapTo(HashSet()) { it.id }
         panes.firstOrNull { it.id == focused.id }?.editor = field?.takeIf { it.isEditable }
         return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
