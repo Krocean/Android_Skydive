@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sign
@@ -45,6 +46,38 @@ internal object WheelPath {
             }
         }
     }
+
+    /** One of these strokes, as a finger has to go so that the content is where it should be when it lifts.
+     *
+     * Android tells an app once in a frame where a finger is, and many lists begin only there, not at [slop]. So the finger leaves what
+     * Android takes for a press at once, and stays there for a frame.
+     *
+     * Lists and browsers throw what a finger lets go of. How fast it was they take from a parabola through its last 100 ms. So for a little
+     * longer than that it goes along one that ends without any speed. It needs no rest then.
+     *
+     * Android says nothing of a finger that lies still. So this one is a pixel aside every other time.
+     * @param frame how long the screen shows a picture, in milliseconds. */
+    fun legs(x: Int, y: Int, dx: Float, dy: Float, slop: Float, frame: Long): List<Leg> {
+        val out = minOf(1f, (slop + 1) / hypot(dx, dy))
+        val legs = ArrayList<Leg>()
+        var spare = 0L
+        fun to(share: Float, ms: Long, aside: Int = 0, marks: Boolean = true, timed: Boolean = false) {
+            val toX = x + (dx * share).roundToInt() + if (dx == 0f) aside else 0
+            val toY = y + (dy * share).roundToInt() + if (dx == 0f) 0 else aside
+            // One that leads nowhere is a part of the next.
+            if (!marks && toX == legs.last().x && toY == legs.last().y) { spare += ms; return }
+            legs += Leg(toX, toY, spare + ms, marks, timed)
+            spare = 0
+        }
+        to(out, 1, aside = 1)
+        to(out, frame / 2 + 1)
+        to(out, frame - frame / 2, aside = 1)
+        for (left in STEPS - 1 downTo 0) (left / STEPS.toFloat()).let { to(1 - (1 - out) * it * it, STEP_MS, (left + 1) / 2 % 2, left % 2 == 0, true) }
+        return legs
+    }
+    private const val STEPS = 13
+    /** Android looks where a finger is about as often on a fast screen. */
+    private const val STEP_MS = 8L
 }
 
 /** The model's fingers. Each half of a split screen has its own, and they work at the same time. One that is held stays
@@ -267,19 +300,9 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         return if (strokes.isEmpty()) Reply.FAILED else Reply.DONE
     }
 
-    /** Browsers draw ahead of a fast finger and throw what it lets go of. Covering the last few pixels
-     * slowly leaves the content where the finger is. */
-    private suspend fun swipe(side: Int, x: Float, y: Float, dx: Float, dy: Float, page: Boolean, then: Fingers.() -> Unit, fits: suspend (Float, Float) -> Boolean): Reply {
-        val way = hypot(dx, dy)
-        // It leaves what Android takes for a press at once. Else a phone that hesitates makes it a long one.
-        val out = minOf(1f, (slop + 1) / way)
-        val near = maxOf(out, 1 - minOf(EASE_PX, way / 2) / way)
-        val ms = (way / density / 2.4f).toLong().coerceIn(120, 280)
-        val first = (ms * out / near).toLong().coerceIn(1, Fingers.SLICE_MS)
-        fun leg(share: Float, ms: Long) = Leg(x.toInt() + (dx * share).roundToInt(), y.toInt() + (dy * share).roundToInt(), ms)
-        return touch(lane(side), side, x, y, listOfNotNull(leg(out, first), if (near > out) leg(near, ms - first) else null, leg(1f, EASE_MS)), 0L to Fingers.HELD, Ground(page), false,
+    private suspend fun swipe(side: Int, x: Float, y: Float, dx: Float, dy: Float, page: Boolean, then: Fingers.() -> Unit, fits: suspend (Float, Float) -> Boolean) =
+        touch(lane(side), side, x, y, WheelPath.legs(x.toInt(), y.toInt(), dx, dy, slop, ceil(1000 / display.refreshRate).toLong()), 0L to Fingers.HELD, Ground(page), false,
             then = then) { fits(x, y) }
-    }
 
     /** Throw the content as far as it goes. @param page and @param fits as in [scroll] */
     suspend fun fling(side: Int, down: Boolean, bounds: Rect?, page: Boolean, fits: suspend (Float, Float) -> Boolean): Reply {
@@ -399,8 +422,6 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     }
 
     private companion object {
-        const val EASE_PX = 8f
-        const val EASE_MS = 100L
         const val TAP_MS = 45L
         /** Some apps count by themselves, up to half a second. */
         const val LONG_MS = 600L

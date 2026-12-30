@@ -30,6 +30,20 @@ class PhoneInputTest {
         assertTrue(WheelPath.strokes(500f, 0f, 0f, 2000f, 24f).isEmpty())
     }
 
+    @Test fun aFingerIsNoPressAtOnceAndWaitsForAFrame() {
+        for ((dx, dy) in listOf(0f to -324f, 0f to 25f, 124f to 0f, -924f to 0f)) for (frame in listOf(7L, 9L, 17L)) {
+            val legs = WheelPath.legs(500, 1200, dx, dy, 24f, frame)
+            fun gone(leg: Leg) = maxOf(abs(leg.x - 500), abs(leg.y - 1200))
+            assertEquals(25 to 1L, gone(legs[0]) to legs[0].ms)
+            // Whatever a list hears of first, it hears of this.
+            assertTrue(legs.takeWhile { gone(it) == 25 }.drop(1).sumOf { it.ms } >= frame)
+            assertEquals(500 + dx.toInt() to 1200 + dy.toInt(), legs.last().x to legs.last().y)
+            // Something can be seen at the end of every piece.
+            for ((a, b) in legs.zipWithNext()) assertTrue(a.x != b.x || a.y != b.y || !b.marks)
+            assertTrue(legs.last().marks)
+        }
+    }
+
     @Test fun returnMeansWhatTheFieldAsksFor() {
         assertEquals(IME_ACTION_SEARCH, SkydiveEditor.enter(IME_ACTION_SEARCH, false, false))
         assertEquals(IME_ACTION_SEND, SkydiveEditor.enter(IME_ACTION_SEND, false, false))
