@@ -93,6 +93,7 @@ export function halvesNote([one, two]) {
     'You have two pointers, one in each half, and they work at the same time. ' +
     'As long as both halves have something left to do, every batch holds the next steps for both, ' +
     `for example: move to ${middle(one)}, click, move to ${middle(two)}, click. ` +
+    'A step that opens a new screen ends the steps for its own half only. ' +
     'This is no request and answers no question. Say nothing about it. ' +
     'If you are in the middle of a task, go on with it. If you are waiting for the user, keep waiting.';
 }
