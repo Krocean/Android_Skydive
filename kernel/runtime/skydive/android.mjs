@@ -451,15 +451,16 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     // named, everything waits for that and begins where the pointer is then.
     const further = aimed?.order > cursorBy;
     let at = aimed && aimed.revision !== revision ? undefined : further ? aimed.at : cursor;
-    // Whoever goes on from a place or a field that was never reached may know that or not. When those are in two halves, both
-    // are meant.
+    // Whoever goes on from a place or a field that was never reached may know that or not. Then the one before counts, which may still be to
+    // come. When those are in two halves, both are meant.
     let astray = further && aimed.no;
+    const firm = trail.findLast(step => step.aimed && !step.no && step.order > cursorBy)?.at ?? cursor;
     // What is held after the last step that was sent. The phone may be past that one and still at a drag in the other half.
     // What was refused, or held for too long, is not held any more.
     const holds = holding();
     let hold = tip?.revision !== revision ? holds : holds !== undefined || trail.some(step => step.grab) ? tip.hold : undefined;
     let key = press?.order > pressedBy ? press.place?.key : same || fresh ? pressed : undefined;
-    if (press?.no && key?.half !== pressed?.half) key = undefined;
+    if (press?.no && key?.half !== (trail.findLast(step => step.press && !step.no && step.order > pressedBy)?.place?.key ?? pressed)?.half) key = undefined;
     const before = key;
     const places = ready.map(({command, stamp}) => {
       const order = ++sent;
@@ -477,7 +478,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // A pause and words depend on no picture, and need not name one.
       const picture = pictures.get(stamp) ?? (PAUSES.has(type) || stamp === undefined && harmless(type) ? frame : undefined);
       let side = at ? halfAt(picture, at.x, at.y) : -1;
-      if (astray && side !== (cursor ? halfAt(picture, cursor.x, cursor.y) : -1)) side = -1;
+      if (astray && side !== (firm ? halfAt(picture, firm.x, firm.y) : -1)) side = -1;
       // A distance from a place in the other half builds on what is done there.
       if (type === 'computer.move' && (x?.relative ?? y?.relative) !== undefined && side !== halfAt(picture, from.x, from.y)) side = -1;
       // Back leaves the page in the half of the pointer. Nobody has to press anything there first.

@@ -1293,6 +1293,24 @@ test('a press does not go to the other half when the move before it was left out
   assert.deepEqual(typed(), []);
 });
 
+test('after a move that was left out, the pointer is where the one before it takes it, even when that is still to come', async () => {
+  for (const knows of [false, true]) {
+    const {send, open, settle, look, presses} = await phone({hold:(method, p) => method === 'click' && (p.x === 10 || p.x === 20), answer:refuse(20)});
+    const done = [send(move(10, below), click, move(20, above), click, move(11, below), click, move(21, above))];
+    await settle();
+    // The press above is refused, and with it the move that follows. The lower app still takes its time.
+    open.find(call => call.x === 20).end(); await settle();
+    if (knows) { heard(); await look(); }
+    done.push(send(click, move(30, below), click));
+    await settle();
+    assert.deepEqual(presses(), [[10, below], [20, above]]);
+    open.find(call => call.x === 10).end();
+    await Promise.all(done);
+    // Whoever knows has meant the place below. Whoever does not has meant the one above, and nothing may build on that.
+    assert.deepEqual(presses().slice(2), knows ? [[11, below], [11, below], [30, below]] : [[11, below]]);
+  }
+});
+
 test('nothing goes on after a question that was left out, however late', async () => {
   const {send, open, settle, look, presses, calls} = await phone({hold:(method, p) => method === 'click' && p.x === 10, answer:refuse(10)});
   const done = send(move(10, above), click, move(20, below), {type:'computer.wait', ms:200}, {type:'computer.confirm', text:'Send it?'});
