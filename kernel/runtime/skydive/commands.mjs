@@ -226,6 +226,8 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         completed.set(old, {command_id:old, status:'skipped', code:'stale_context'});
         break;
       }
+      // Nobody sends one again after so many others.
+      if (inOrder && completed.size >= 65536) completed.delete(completed.keys().next().value);
       if (completed.size >= 65536 || (!pending.has(id) && pending.size >= 128)) throw Error('Command session limit reached');
       if (skip && !(op === 'ready' && terminal)) {
         if (op === 'begin' || op === 'delta') pending.set(id, null);

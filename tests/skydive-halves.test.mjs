@@ -522,6 +522,16 @@ test('steps and a stop in one message leave the call alive', async () => {
   assert.deepEqual(presses(), [[10, above], [20, below]]);
 });
 
+test('a call may have any number of steps', async () => {
+  const {send, look, presses, results} = await phone();
+  for (let n = 0; n < 65; n++) { await send(...Array.from({length:1024}, (_, i) => move(10 + i % 9, i % 2 ? above : below))); await look(); }
+  await send(move(10, above), click, move(20, below), click);
+  assert.deepEqual([presses(), results.every(r => r.endsWith('succeeded'))], [[[10, above], [20, below]], true]);
+  // One that comes again is still known.
+  await send({op:'ready', command_id:'c66562', input_video_capture_ntp_ms:99, command:click});
+  assert.deepEqual([presses().length, results.at(-1)], [2, 'c66562 succeeded']);
+});
+
 test('a long plan for both halves is carried out to its end', async () => {
   const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
   const done = send(move(10, above), click);

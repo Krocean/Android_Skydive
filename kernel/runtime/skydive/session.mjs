@@ -71,8 +71,11 @@ export function typedSession({instruction, voice = false, send, ready, close, co
   function sendResult(body) {
     const event_id = randomUUID();
     results.add(event_id);
-    // Keep every outstanding receipt up to the command session limit.
-    if (results.size > 65536) throw Error('Command session limit reached');
+    // Keep every outstanding receipt up to the command session limit. A call goes on without the oldest.
+    if (results.size > 65536) {
+      if (!voice) throw Error('Command session limit reached');
+      results.delete(results.values().next().value);
+    }
     send({...body, event_id});
   }
   // A voice call is worth more than a message in it. An error there turns down one message or drops what
