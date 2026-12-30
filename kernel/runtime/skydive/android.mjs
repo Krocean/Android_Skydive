@@ -318,7 +318,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // It stays in this half, as far as anybody knows. Others may touch the rest of the screen.
       if (phase === 'down' && half !== undefined) op.params.half = true;
     }
-    const started = events.revision, known = forgotten;
+    const started = events.revision, called = events.calls, known = forgotten;
+    // What has come since the user called everything off was not built on this. When it was the phone or the service, whoever
+    // has sent that did not know.
+    const builtOn = () => checks ? called === events.calls : started === events.revision;
     for (const n of own) sequences[n] = command_id;
     acting.add(half);
     try {
@@ -352,14 +355,13 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         const accepted = await rpc(op.method ?? 'skydive_cursor', params).finally(() => { asked--; });
         // Nothing to do with an old picture. The phone has no such key, or the
         // field did not take the text. What follows would build on it.
-        // Whatever has come since then was sent after an interruption, and not built on this.
         if (accepted === 'failed') {
-          if (started === events.revision) drop(half);
+          if (builtOn()) drop(half);
           return {type:'command_result', command_id, frame_id, invalid:true};
         }
         if (accepted === false) {
           if (!checks) pictures.clear();
-          if (started === events.revision) drop(half);
+          if (builtOn()) drop(half);
           return {type:'command_result', command_id, frame_id, interrupted:true};
         }
       }
@@ -370,7 +372,11 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       active();
       // UP itself can open a different window before its receipt arrives.
       // Never restore a retired cursor, but report a delivered release once.
-      if (started !== events.revision && phase && phase !== 'up') return {interrupted:true};
+      if (started !== events.revision && phase && phase !== 'up') {
+        // Its finger is gone, and with it what was to be done with that.
+        if (checks && builtOn()) drop(half);
+        return {interrupted:true};
+      }
       if (known === forgotten) {
         // The halves do not get here in the order of the steps. The pointer is where the last of those that were done has left it.
         // A scroll without a pointer is in the middle. That does not bring the pointer there.

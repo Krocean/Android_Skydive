@@ -1248,6 +1248,42 @@ test('nothing builds on what a safety check has called off', async () => {
   }
 });
 
+test('what comes while a step is still under way does not build on it when it is refused after all', async () => {
+  const check = stream => { for (const event of [{type:'computer.safety.started', check_id:'k'}, {type:'computer.safety.finished', check_id:'k', outcome:'allowed'}]) void stream.receive(event, () => {}); };
+  for (const panes of [both, null]) for (const calledOff of ['check', 'lost']) {
+    const {stream, send, look, lose, open, settle, typed, presses} = await phone({panes, hold:(method, p) => method === 'click' && p.x === 20, answer:refuse(20)});
+    // A field has the keys. The next one is pressed, and the phone still looks whether it is there.
+    await send(move(10, above), click);
+    const done = [send(move(20, above), click)];
+    await settle();
+    if (calledOff === 'check') check(stream); else { lose(); done.push(send(label('Here'))); }
+    heard(); await look();
+    done.push(send(text('for the second field'), press('Return')));
+    await settle();
+    open.shift().end();
+    await Promise.all(done);
+    assert.deepEqual([presses(), typed()], [[[10, above], [20, above]], []], calledOff);
+    // Now the model knows.
+    heard(); await look();
+    await send(move(30, above), click, text('hello'));
+    assert.equal(typed().length, 1);
+  }
+});
+
+test('a drag that a safety check has ended is not carried on as a move', async () => {
+  const {stream, send, open, settle, calls, results} = await phone({hold:(method, p) => p.phase === 'down'});
+  const done = [send(move(10, above), drag)];
+  await settle();
+  void stream.receive({type:'computer.safety.started', check_id:'k'}, () => {});
+  void stream.receive({type:'computer.safety.finished', check_id:'k', outcome:'allowed'}, () => {});
+  done.push(send(move(300, above), release));
+  await settle();
+  open.shift().end();
+  await Promise.all(done);
+  assert.deepEqual(results, ['c1 succeeded', 'c2 skipped', 'c3 skipped', 'c4 skipped']);
+  assert.equal(calls.filter(c => c.method === 'skydive_cursor').length, 1);
+});
+
 test('nothing builds on a message that never came', async () => {
   for (const panes of [both, null]) {
     const {send, lose, presses, typed, calls} = await phone({panes});
