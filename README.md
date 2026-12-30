@@ -6,11 +6,16 @@ OpenAI Skydive를 안드로이드로 옮긴 [Joyride](https://github.com/fundoti
 
 쓰려면 ChatGPT Pro 계정과 안드로이드 13 이상이 필요합니다. 쓰는 동안 화면과 마이크 소리가 OpenAI로 전송됩니다.
 
+> [!WARNING]
+> OpenAI와 관계없는 비공식 앱입니다. OpenAI가 안드로이드용으로 제공하는 방법이 아니므로 언제든 동작하지 않을 수 있고, OpenAI가 약관 위반으로 보면 ChatGPT 계정이 제한되거나 정지될 수 있습니다. [이용약관](https://openai.com/policies/row-terms-of-use/)을 읽고 본인 계정으로, 본인 책임으로 쓰십시오.
+
 ## 설치
 
-1. 배포 페이지에서 `autofriend.apk`를 받아 휴대폰에 설치합니다. 원본 Joyride와 따로 설치되므로 원본을 지우지 않아도 됩니다.
-2. **Autofriend**를 열고 ChatGPT로 로그인합니다.
-3. **앱 조작 허용**을 누르고 설정 → 접근성 → 설치된 앱 → **Autofriend 조작**을 켭니다. 막혀 있으면 앱 정보 → ⋮ → **제한된 설정 허용**을 먼저 누릅니다.
+설치 파일은 배포하지 않습니다. 코드를 받아 직접 만들어 씁니다.
+
+1. [만들기](#만들기)의 `./gradlew assembleDebug`로 `app/build/outputs/apk/debug/app-debug.apk`를 만들어 휴대폰에 설치합니다. 원본 Joyride와 따로 설치되므로 원본을 지우지 않아도 됩니다.
+2. **Autofriend Dev**를 열고 ChatGPT로 로그인합니다.
+3. **앱 조작 허용**을 누르고 설정 → 접근성 → 설치된 앱 → **Autofriend Controls (Dev)**를 켭니다. 막혀 있으면 앱 정보 → ⋮ → **제한된 설정 허용**을 먼저 누릅니다.
 4. **시작**을 누르고 화면 공유를 허락합니다.
 
 원본의 접근성 서비스가 켜져 있으면 끄십시오. 둘이 함께 켜져 있으면 어느 쪽이 화면을 만졌는지 알기 어렵습니다.
