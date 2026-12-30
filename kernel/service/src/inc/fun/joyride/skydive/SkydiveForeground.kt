@@ -837,8 +837,9 @@ class SkydiveForeground : android.app.Service() {
             back() ?: return away()
             if (seen.chain != chain) return Reply.STALE
         }
-        // The half that was pressed last. Without a press the keys go to the one with the focus.
-        val meant = if (p.has("px")) pressed(onScreen(p.getDouble("px"), p.getDouble("py"))) else -1
+        // The half that was pressed last. Without a press the keys go to the one with the focus. Back is for the page under the pointer,
+        // whether anything was pressed there or not.
+        val meant = if (!p.has("px")) -1 else onScreen(p.getDouble("px"), p.getDouble("py")).let { if (key == "back") seen.target.side(it.x, it.y) else pressed(it) }
         if (finder.open && key !in SYSTEM) {
             if (text != null) controls?.typing(null)
             noted(true)
@@ -879,29 +880,37 @@ class SkydiveForeground : android.app.Service() {
     private suspend fun type(seen: Scene, shot: Shot?, p: JSONObject, text: String?, key: String?, meant: Int, called: Long, still: suspend () -> Boolean): Reply? {
         back(keys = true) ?: return away()
         if (seen.chain != chain) return Reply.STALE
+        if (key == "address") {
+            // The finger brings the focus there.
+            val side = own(meant)
+            val front = scene?.target ?: return Reply.STALE
+            val bar = withContext(eyes) { ax.addressBar(front.panes.getOrNull(side)?.id ?: front.id) } ?: return Reply.FAILED
+            // A notification comes down right over it.
+            val lands = lands(side, front)
+            moves(side)
+            val at = PointF(bar.exactCenterX(), bar.exactCenterY())
+            return input(at, side = side) { gesture!!.tap(side, at.x, at.y, false, SkydiveGesture.Ground(false)) { lands(at.x, at.y) } }
+        }
+        if (key == "back" && gone(seen, shot, meant)) return Reply.STALE
         val turned = turnTo(meant)
         if (turned != null && turned != Reply.DONE && key !in SCROLLING) return turned
         if (key == "back") {
             repeat(TURNS) {
                 back(keys = true) ?: return away()
                 followed(seen, own(meant), called)
+                // It sends the user's keyboard away first, and with that both halves move.
+                val side = if (withContext(hands) { ax.keyboardTop() } == null) own(meant) else -1
                 // It took a while, and the other half may have had its turn.
-                if (!still() || seen.chain != chain) return Reply.STALE
+                if (!still() || seen.chain != chain || gone(seen, shot, meant)) return Reply.STALE
                 val front = scene?.target?.takeUnless { ax.parked } ?: return@repeat
                 if (elsewhere(front, meant)) turnTo(meant).let { if (it != null && it != Reply.DONE) return it }
                 // Whoever looked may have waited for a busy app, and that was long ago.
-                else if (ax.steady(front)) return global(AccessibilityService.GLOBAL_ACTION_BACK, own(meant))
+                else if (ax.steady(front)) return global(AccessibilityService.GLOBAL_ACTION_BACK, side)
             }
             return Reply.STALE
         }
         val side = own(meant)
         val area = halves.getOrNull(side) ?: whole
-        if (key == "address") {
-            val bar = withContext(eyes) { ax.addressBar() } ?: return Reply.FAILED
-            moves(side)
-            val at = PointF(bar.exactCenterX(), bar.exactCenterY())
-            return input(at, side = side) { gesture!!.tap(side, at.x, at.y, false, SkydiveGesture.Ground(false)) { true } }
-        }
         // The app moved on to another field by itself since the picture was taken.
         fun SkydiveWindows.Target.field() = if (panes.isEmpty()) editor else panes.getOrNull(side)?.editor
         val field = seen.target.field()
@@ -1220,6 +1229,15 @@ class SkydiveForeground : android.app.Service() {
         if (target.editor == area.leaving && (!split || !twins && ax.inputChangedAt < area.movedAt)) return true
         // It joins a new field a few times over. Wait until it stays.
         return ax.inputStartedAt >= (if (twins) maxOf(area.movedAt, area.turnedAt) else area.movedAt) && now() - ax.inputStartedAt > 60
+    }
+
+    /** Whether the page that the model wants to leave has gone from this half by itself. Its last one may have closed the app, and then the
+     * other one has the whole screen. */
+    private fun gone(seen: Scene, shot: Shot?, meant: Int): Boolean {
+        val then = seen.target.panes.getOrNull(meant) ?: return false
+        val front = scene?.target ?: return false
+        if (front.panes.isEmpty()) return seen.target.panes.getOrNull(1 - meant)?.let { it.id == front.id || it.app == front.app && it.app != then.app } == true
+        return front.panes.getOrNull(meant)?.app != then.app && (halves.getOrNull(meant)?.inputAt ?: 0) <= (shot?.at ?: 0)
     }
 
     /** Whether the keys would go to the other half. Android gives them to whatever opens there, at any time. */

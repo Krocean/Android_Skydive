@@ -104,10 +104,12 @@ export const turnsNote = '[phone] You are working in one half after the other. B
 const ACTS = new Set(['computer.click', 'computer.double_click', 'computer.scroll', 'computer.drag', 'computer.text', 'computer.press', 'computer.hotkey']);
 const TYPES = new Set(['computer.text', 'computer.press', 'computer.hotkey']);
 const PAUSES = new Set(['computer.sleep', 'computer.wait']);
-/** Keys that leave the app, or carry something from one app to the other. */
-const SHARED = new Set(['launcher', 'recents', 'notifications', 'quick_settings', 'spotlight', 'address', 'ctrl+c', 'ctrl+x', 'ctrl+v']);
+/** Keys that open something over both apps. */
+const OVER = new Set(['launcher', 'recents', 'notifications', 'quick_settings', 'spotlight']);
+/** Those, keys that carry something from one app to the other, and Back while nobody knows whose page it is for. */
+const SHARED = new Set([...OVER, 'back', 'ctrl+c', 'ctrl+x', 'ctrl+v']);
 /** Keys that go into no field. Nobody keeps the keyboard for them. */
-const LOOSE = new Set(['back', 'page_up', 'page_down']);
+const LOOSE = new Set(['address', 'page_up', 'page_down']);
 
 export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note, remark) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
@@ -335,8 +337,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
           params.picture = capture;
           if (tapPicture) params.again = true;
           if (twice) params.twice = true;
-          // As on a desktop, keys go to where the last press was, not to where the pointer is.
-          const last = key ?? pressed;
+          // As on a desktop, keys go to where the last press was, not to where the pointer is. Back is for the page under that.
+          const last = params.key === 'back' ? origin : key ?? pressed;
           if (picture.panes && last && params.x === undefined) { params.px = last.x; params.py = last.y; }
           // Every touch takes the keys to its half. The phone leaves the other one alone until what is typed next is there,
           // or the second of two quick clicks.
@@ -421,11 +423,13 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   /** Never part of a drag. */
   const apart = ({type, button}) => type === 'computer.confirm' || type === 'computer.hold' && button == null;
   const presses = command => Boolean(command) && (['computer.click','computer.double_click'].includes(command.type) || grabs(command));
+  /** The key that this stands for. Null when the phone has none like it. */
+  function keyOf(command) { try { return phoneKey(command, []).key; } catch { return null; } }
   /** Whether this is only for the half that has the keys. [written]: and goes into a field there. */
   function typed(command, written) {
     if (command.type === 'computer.text') return true;
-    try { const {key} = phoneKey(command, []); return !SHARED.has(key) && !(written && LOOSE.has(key)); }
-    catch { return false; }
+    const key = keyOf(command);
+    return key !== null && !SHARED.has(key) && !(written && LOOSE.has(key));
   }
   /** The half of a picture that this place is in. -1 when it is in none. */
   const halfAt = (picture, x, y) => picture?.panes?.findIndex(([l, t, r, b]) => x >= l && x < r && y >= t && y < b) ?? -1;
@@ -476,9 +480,13 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       if (astray && side !== (cursor ? halfAt(picture, cursor.x, cursor.y) : -1)) side = -1;
       // A distance from a place in the other half builds on what is done there.
       if (type === 'computer.move' && (x?.relative ?? y?.relative) !== undefined && side !== halfAt(picture, from.x, from.y)) side = -1;
-      if (presses(command)) key = at && {...at, half:side < 0 ? undefined : side};
-      return {place:at && {...at, key, placed:true, order}, side, order, at, press:presses(command), mark:type === 'computer.ink' ? drawn(command, picture) : undefined};
+      // Back leaves the page in the half of the pointer. Nobody has to press anything there first.
+      const here = at && {...at, half:side < 0 ? undefined : side}, back = TYPES.has(type) && keyOf(command) === 'back';
+      if (presses(command)) key = here;
+      return {place:at && {...at, key:back ? here : key, placed:true, order}, side, order, at, back, press:presses(command), mark:type === 'computer.ink' ? drawn(command, picture) : undefined};
     });
+    // After the search for an app, or whatever else has just come up over both halves, Back is for that.
+    let wide = tip?.revision === revision && tip.wide;
     const until = i => { const up = types.indexOf('computer.release', i); return up < 0 ? types.length : up; };
     const steps = ready.map(({command}, i) => {
       const {side, place, order, at, press, mark} = places[i], type = types[i], held = hold !== undefined;
@@ -492,10 +500,11 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       // A release is where the finger is, whatever picture it names.
       else if (hold !== undefined && hold !== side && type !== 'computer.release') hold = -1;
       // Whatever comes while a finger is held has to do with that finger, even if only to be refused.
-      const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) || hold >= 0 && !apart(command) ? hold ?? mark ?? side : -1;
+      const back = places[i].back && side >= 0 && !held && !wide, keys = TYPES.has(type) && !back;
+      wide = keys && (wide || OVER.has(keyOf(command)));
+      const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : back || beside(command) || hold >= 0 && !apart(command) ? hold ?? mark ?? side : -1;
       if (type === 'computer.release') hold = undefined;
-      const keys = TYPES.has(type);
-      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command), written:keys && !held && typed(command, true),
+      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, wide, aimed:!TYPES.has(type) && mark === undefined, alone:keys && !held && typed(command), written:keys && !held && typed(command, true),
         grab:grabs(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type), type});
     });
     tip = steps.findLast((_, i) => ready[i].command) ?? tip;

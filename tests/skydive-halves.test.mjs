@@ -358,6 +358,71 @@ test('steps that come one by one let one half type while the other pauses', asyn
   assert.deepEqual(work(calls).slice(4), ['enter above']);
 });
 
+test('Back leaves the page in the half of the pointer, and the other half goes on', async () => {
+  const {send, open, settle, calls} = await phone({hold:(method, p) => method === 'click' && p.y === below || p.key === 'back'});
+  // A line is written below. Above a page is read, and nothing was pressed there.
+  const done = [send(move(20, below), click, text('hello'), move(10, above), {type:'computer.scroll', dx:0, dy:-300}, press('cmd+['), move(11, above), click)];
+  await settle();
+  assert.deepEqual(work(calls), ['click below', 'scroll above', 'back above']);
+  // Neither waits for the other.
+  open.shift().end(); await settle();
+  done.push(send(move(21, below), {type:'computer.scroll', dx:0, dy:-300}));
+  await settle();
+  assert.deepEqual(work(calls).slice(3), ['hello below', 'scroll below']);
+  open.shift().end(); await settle();
+  assert.equal(work(calls).at(-1), 'click above');
+  // The keys stay where the last press was.
+  await Promise.all(done);
+  const last = send(move(20, below), text('again'), press('Escape'));
+  await settle();
+  assert.deepEqual(work(calls).slice(-2).sort(), ['again above', 'back below']);
+  open.shift().end();
+  await last;
+});
+
+test('Back goes to the half of the pointer after something was copied in the other', async () => {
+  const {send, calls} = await phone();
+  await send(move(20, below), click, press('cmd+c'), move(10, above), press('Escape'));
+  await send(move(20, below), press('cmd+c'));
+  await send(move(10, above), press('Escape'));
+  assert.deepEqual(work(calls).filter(call => call.startsWith('back')), ['back above', 'back above']);
+});
+
+test('Back does not go to the other half when the pointer has not got to its own', async () => {
+  const {send, open, settle, calls} = await phone({hold:(method, p) => method === 'click', answer:refuse(10)});
+  const done = [send(move(10, above), click, move(20, below), click), send(move(30, above))];
+  await settle();
+  // The press above is refused, and with it the move after it. The model does not know that when it wants to go back there.
+  open.find(call => call.x === 10).end(); await settle();
+  done.push(send(press('Escape')));
+  open.find(call => call.x === 20).end();
+  await Promise.all(done);
+  assert.deepEqual(work(calls), ['click above', 'click below']);
+});
+
+test('an address is typed in one half while the other goes on', async () => {
+  const {send, open, settle, calls} = await phone({hold:(method, p) => method === 'click' && p.y === below});
+  const done = send(move(20, below), click, move(10, above), click, press('cmd+l'), text('example.com'), press('Return'));
+  await settle();
+  assert.deepEqual(work(calls), ['click below', 'click above', 'address above', 'example.com above', 'enter above']);
+  open.shift().end();
+  await done;
+});
+
+test('Back after the search for an app comes before anything else is touched', async () => {
+  for (const words of [[], [text('Maps')]]) {
+    const {send, open, settle, calls} = await phone({hold:(method, p) => p.key === 'back'});
+    await send(move(10, above), click);
+    await send({type:'computer.hotkey', name:'spotlight'}, ...words);
+    const done = send(press('Escape'), move(20, below), click);
+    await settle();
+    assert.equal(work(calls).at(-1).split(' ')[0], 'back');
+    open.shift().end();
+    await done;
+    assert.equal(work(calls).at(-1), 'click below');
+  }
+});
+
 test('text for the search is not held up or cut short by the other half', async () => {
   const {send, open, calls, settle} = await phone({hold:method => method === 'type_text'});
   const done = [move(10, above), click, {type:'computer.hotkey', name:'spotlight'}, text('Maps'), press('Return'), move(20, below), click].map(step => send(step));

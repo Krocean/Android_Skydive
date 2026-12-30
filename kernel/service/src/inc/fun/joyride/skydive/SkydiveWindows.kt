@@ -542,8 +542,8 @@ class SkydiveWindows : AccessibilityService() {
     }
 
     /** The browser's address field. Only a touch on it reliably brings the keyboard. */
-    fun addressBar(): android.graphics.Rect? {
-        val root = windows.firstOrNull { it.isFocused }?.root ?: return null
+    fun addressBar(window: Int): android.graphics.Rect? {
+        val root = windows.firstOrNull { it.id == window }?.root ?: return null
         val pkg = root.packageName ?: return null
         return listOf("url_bar", "location_bar_edit_text", "mozac_browser_toolbar_url_view", "url_field", "omnibarTextInput")
             .firstNotNullOfOrNull { root.findAccessibilityNodeInfosByViewId("$pkg:id/$it").firstOrNull { node -> node.isVisibleToUser } }
