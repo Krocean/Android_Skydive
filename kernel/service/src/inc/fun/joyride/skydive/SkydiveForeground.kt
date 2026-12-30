@@ -986,7 +986,7 @@ class SkydiveForeground : android.app.Service() {
      * @param front what was in front when it was decided */
     private fun lands(side: Int, front: SkydiveWindows.Target): suspend (Float, Float) -> Boolean {
         val chain = chain
-        return { x, y -> front.panes.isEmpty() || withContext(hands) { ax.reaches(front, side, x.toInt(), y.toInt(), false) } &&
+        return { x, y -> front.panes.isEmpty() || withContext(hands) { ax.reaches(front, side, x.toInt(), y.toInt(), false, message = false) } &&
             this.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) }
     }
 
