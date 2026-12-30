@@ -476,7 +476,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     return perform(updates, report, skip);
   }
   async function receiveOnPhone(batch, updates, report, skip) {
-    if (!Array.isArray(updates) || updates.length > 1024) return manners.note?.('batch');
+    if (!Array.isArray(updates)) return manners.note?.('batch');
     if (Number.isSafeInteger(batch)) {
       // Something is missing in between. What came before may have depended on it.
       if (lastBatch !== undefined && batch > lastBatch + 1) {

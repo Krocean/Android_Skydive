@@ -785,6 +785,37 @@ test('a move from where a drag began goes on from there in the next message too'
   assert.deepEqual(calls.filter(c => ['down', 'move'].includes(c.phase) || c.method === 'click').map(c => [c.x, c.y]), [[5, above], [20, below], [20, below - 300], [30, below - 300]]);
 });
 
+test('an inspect holds up nobody', async () => {
+  const {send, open, settle, presses, results} = await phone({hold:(method, p) => method === 'click' && p.y === above});
+  const done = send(move(10, above), click, move(20, below), {type:'computer.inspect'}, click);
+  await settle();
+  assert.deepEqual(presses(), [[10, above], [20, below]]);
+  open.shift().end();
+  await done;
+  assert.deepEqual([...results].sort(), ['c1 succeeded', 'c2 succeeded', 'c3 succeeded', 'c4 failed', 'c5 succeeded']);
+});
+
+test('a message that is too long is not carried out, and every step in it is answered', async () => {
+  const {send, presses, results} = await phone();
+  await send(...Array.from({length:1025}, (_, i) => i % 2 ? click : move(10, i % 4 ? above : below)));
+  assert.deepEqual([presses(), results.length, results.filter(r => r.endsWith('skipped')).length], [[], 1025, 1025]);
+});
+
+test('a clock that is set back does not keep the model from hanging up', async t => {
+  // The phone's own clock goes on.
+  const {phoneClock} = globalThis, set = Date.now, begun = performance.now();
+  t.after(() => { globalThis.phoneClock = phoneClock; Date.now = set; });
+  let later = 0;
+  globalThis.phoneClock = () => performance.now() - begun + later;
+  const {send, results} = await phone();
+  await send(label('[ask] Which one?'));
+  await send({type:'computer.hangup'});
+  Date.now = () => set() - 600_000;
+  later = 5_000;
+  await send({type:'computer.hangup'});
+  assert.deepEqual(results, ['c1 succeeded', 'c2 failed', 'c3 succeeded']);
+});
+
 test('a stop ends both halves at once', async () => {
   const {send, open, presses, results, settle} = await phone({hold:method => method === 'click'});
   const done = send(move(10, above), click, move(20, below), click, move(30, above), click, move(40, below), click);

@@ -415,7 +415,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
    * the two halves do not get to them in that order. [fresh]: nothing is waiting before these. [along]: what is waiting
    * goes on in two halves. [undone]: what was not done before, and some of these were written without knowing that. */
   const beside = ({type, text}) => ['computer.label','computer.ink'].includes(type) ? !(typeof text === 'string' && phoneWords(text).question)
-    : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait'].includes(type);
+    : ['computer.move','computer.click','computer.double_click','computer.scroll','computer.sleep','computer.wait','computer.inspect'].includes(type);
   const grabs = ({type, button}) => type === 'computer.drag' || type === 'computer.hold' && button != null;
   /** Never part of a drag. */
   const apart = ({type, button}) => type === 'computer.confirm' || type === 'computer.hold' && button == null;
@@ -533,7 +533,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   /** Words on their way to the user. */
   function say(raw) {
     const {text, question} = phoneWords(raw);
-    questionAt = question ? Date.now() : -Infinity;
+    questionAt = question ? monotonic() : -Infinity;
     // A model that says something and works on is not waiting for an answer.
     if (question || !pair.going) pair.asked = true;
     if (question) pair.going = false;
@@ -861,7 +861,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     missed:half => { for (const grip of grips) if (half === undefined || (grip.half ?? half) === half) giveUp(grip); },
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
-    mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),
+    mayHangUp:() => !(monotonic() - questionAt < timing.input.answerMs),
   });
   async function receive(event, report, skip = false) {
     active();
