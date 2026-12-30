@@ -294,13 +294,14 @@ class SkydiveWindows : AccessibilityService() {
 
     /** The window at a place on a screen that is whole. Only the system answers, unless that is not the one in front.
      * @param front what is to be scrolled. It can be the system's own.
-     * @return null when the keyboard or a message of the system lies there, or something that is not for the model. A notification that
-     * has just come never has the focus. */
+     * @return the page there, also when something that belongs to it lies above: the handle of a cursor comes and goes as it scrolls. Null
+     * when the keyboard or a message of the system lies there, or something that is not for the model. A notification that has just come
+     * never has the focus. */
     fun top(front: Int, x: Int, y: Int): Int? {
         val area = android.graphics.Region()
         val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || it.isAbove()) &&
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return front
-        return top.id.takeIf { top.home == front || top.isApp && into(top)?.barred == false }
+        return top.home.takeIf { it == front || top.isApp && into(top)?.barred == false }
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
