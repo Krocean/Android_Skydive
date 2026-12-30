@@ -62,7 +62,10 @@ class SkydiveWindows : AccessibilityService() {
     // From Android 14 on, everything that a service is told goes this way.
     override fun getMainExecutor(): Executor = timed
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        when (event.eventType) { AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> note(event) }
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> note(event)
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> if (event.isFullScreen) pages[event.windowId] = true
+        }
         val active = SkydiveForeground.active ?: return
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowId != park) {
             val added = event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ADDED != 0
@@ -250,8 +253,18 @@ class SkydiveWindows : AccessibilityService() {
 
     private val AccessibilityWindowInfo.place get() = android.graphics.Rect().also(::getBoundsInScreen)
     private val android.graphics.Rect.size get() = width() * height()
-    /** Whether this is a page, and not a menu or a question. @param least how large another page there was */
-    private fun AccessibilityWindowInfo.fills(half: android.graphics.Rect, least: Int = half.size) = place.size >= minOf(half.size, least) / 10 * 9
+    /** Whether this is a page, and not a menu or a question. */
+    private fun AccessibilityWindowInfo.fills(half: android.graphics.Rect) = place.size >= half.size / 10 * 9
+    /** Whether nothing of what was at this place shows beside this window. A page can have black bars there, and says of itself that it
+     * is one. */
+    private fun AccessibilityWindowInfo.hides(half: android.graphics.Rect, other: android.graphics.Rect?): Boolean {
+        val open = android.graphics.Rect(half).apply { if (other != null) intersect(other) }
+        return id in pages || place.run { intersect(open) && size >= open.size / 10 * 9 }
+    }
+    /** The last windows that have said that they are as large as Android lets them be. Dialogs and menus do not. */
+    private val pages = java.util.Collections.synchronizedMap(object : LinkedHashMap<Int, Boolean>() {
+        override fun removeEldestEntry(eldest: Map.Entry<Int, Boolean>) = size > 64
+    })
     /** Whether a page with the focus in a password field is in sight although Android does not list it. A menu or a question takes every
      * finger, so nothing counts as open behind it, and yet it leaves most of that free. The page has gone as soon as another one is in its
      * place, until Android lists it again. Only the system answers. */
@@ -263,7 +276,7 @@ class SkydiveWindows : AccessibilityService() {
             val window = all.firstOrNull { it.id == id }
             if (window != null) { lock.place = window.place; lock.gone = false }
             else if (!lock.gone) lock.gone = halves.filter { android.graphics.Rect.intersects(it, lock.place ?: screen) }
-                .all { half -> foremost(all, half)?.fills(half, lock.place?.size ?: half.size) == true }
+                .all { half -> foremost(all, half)?.hides(half, lock.place) == true }
             window == null && !lock.gone
         } > 0
     }
@@ -695,7 +708,8 @@ class SkydiveWindows : AccessibilityService() {
         val now = android.os.SystemClock.uptimeMillis()
         if (focused.id != front) { front = focused.id; frontAt = now }
         // Whatever comes of this look: a page that has gone from sight is only seen to do so while the next one is there.
-        val veiled = focused.isApp && veiled(all)
+        // And a panel of the system leaves a part of it in sight, or lets it shine through.
+        val veiled = veiled(all)
         latest = focused.id
         val beside = boxes(all)?.firstOrNull { !focused.inside(it) }?.let { far(all, focused, it) }?.let { window -> aside.submit<Inside?> { into(window) } }
         val bound = binding?.let {
