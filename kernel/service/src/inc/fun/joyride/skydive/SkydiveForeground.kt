@@ -56,6 +56,8 @@ class SkydiveForeground : android.app.Service() {
         private const val PAUSED_MS = 2_500L
         /** Android's own keys were seen to follow the focus after up to 77 ms. */
         private const val FOLLOW_MS = 200L
+        /** So often the keys come back to the half they are for. */
+        private const val TURNS = 3
         /** How soon the second of two quick presses has to come. */
         private const val AGAIN_MS = 300L
         /** What was seen this long ago still counts. */
@@ -130,6 +132,8 @@ class SkydiveForeground : android.app.Service() {
         areas(side).forEach { it.moves = true; it.movedAt = at; it.leaving = from }
     /** When Android last told that the focus is in another window. */
     private var focusAt = 0L
+    /** When some window had it again after none had. */
+    private var backAt = 0L
     private val actions = HashSet<Job>()
     private val acting get() = actions.any { it.isActive }
     /** The model has copied something itself. Until then the clipboard is the user's own. */
@@ -456,6 +460,7 @@ class SkydiveForeground : android.app.Service() {
         val before = last?.target ?: scenes.values.lastOrNull()?.target
         val moved = before == null || !next.beside(before)
         if (before?.id != next.id) focusAt = now()
+        if (last == null) backAt = now()
         val own = now() - inputEnd < OWN_MS || acting
         if (moved && !own) {
             chain++
@@ -668,7 +673,8 @@ class SkydiveForeground : android.app.Service() {
         // A finger that is already down, and what Joyride draws itself, do not depend on the focus.
         if (method != "skydive_label" && method != "skydive_cursor" && method != "skydive_ink" &&
             !(method == "drag" && p.optString("phase") != "down")) {
-            if (method == "type_text" || method == "press_key") look() else check(seen, at, scrolls)
+            // Which field has the keys nobody reports for certain. Going back needs none.
+            if (method == "type_text" || method == "press_key" && p.optString("key") != "back") look() else check(seen, at, scrolls)
             if (w == 0) return Reply.STALE
         }
         // The keyboard comes long after the touch that calls it. Neither waits for the other.
@@ -853,10 +859,10 @@ class SkydiveForeground : android.app.Service() {
         }
         var reply: Reply? = Reply.STALE
         val asked = now()
-        hand.types(own(meant), p.optBoolean("more")) { still ->
+        hand.types(own(meant), p.optBoolean("more")) { still, called ->
             // It has waited for the other half.
             if (now() - asked > SOON_MS) look()
-            reply = type(seen, shot, p, text, key, meant, still)
+            reply = type(seen, shot, p, text, key, meant, called, still)
             reply == Reply.DONE
         }
         return reply ?: when (key) {
@@ -868,19 +874,25 @@ class SkydiveForeground : android.app.Service() {
 
     /** Words, and keys that go to whatever has the focus.
      * @param meant the half they are for. -1 when that is the one with the focus.
-     * @param still see [SkydiveGesture.types]
+     * @param called and [still] see [SkydiveGesture.types]
      * @return null for a key that moves the page, because no field has the focus. */
-    private suspend fun type(seen: Scene, shot: Shot?, p: JSONObject, text: String?, key: String?, meant: Int, still: suspend () -> Boolean): Reply? {
+    private suspend fun type(seen: Scene, shot: Shot?, p: JSONObject, text: String?, key: String?, meant: Int, called: Long, still: suspend () -> Boolean): Reply? {
         back(keys = true) ?: return away()
         if (seen.chain != chain) return Reply.STALE
         val turned = turnTo(meant)
         if (turned != null && turned != Reply.DONE && key !in SCROLLING) return turned
         if (key == "back") {
-            followed()
-            val front = (back(keys = true) ?: return away()).target
-            if (seen.chain != chain) return Reply.STALE
-            if (front.panes.getOrNull(meant).let { it != null && it.id != front.id }) return Reply.STALE
-            return global(AccessibilityService.GLOBAL_ACTION_BACK)
+            repeat(TURNS) {
+                back(keys = true) ?: return away()
+                followed(seen, own(meant), called)
+                // It took a while, and the other half may have had its turn.
+                if (!still() || seen.chain != chain) return Reply.STALE
+                val front = scene?.target?.takeUnless { ax.parked } ?: return@repeat
+                if (elsewhere(front, meant)) turnTo(meant).let { if (it != null && it != Reply.DONE) return it }
+                // Whoever looked may have waited for a busy app, and that was long ago.
+                else if (ax.steady(front)) return global(AccessibilityService.GLOBAL_ACTION_BACK, own(meant))
+            }
+            return Reply.STALE
         }
         val side = own(meant)
         val area = halves.getOrNull(side) ?: whole
@@ -894,10 +906,10 @@ class SkydiveForeground : android.app.Service() {
         fun SkydiveWindows.Target.field() = if (panes.isEmpty()) editor else panes.getOrNull(side)?.editor
         val field = seen.target.field()
         if (field != null && shot != null && area.inputAt < shot.at && scene?.target?.field().let { it != null && it != field }) return Reply.STALE
-        val target = if (turned == Reply.STALE) null else editor(shot, area)
+        val target = if (turned == Reply.STALE) null else editor(shot, area, meant)
         if (seen.chain != chain) return Reply.STALE
         // Android may have told only now that the focus went to the other half after all.
-        if (target != null && target.panes.getOrNull(meant).let { it != null && it.id != target.id }) return Reply.STALE
+        if (target != null && elsewhere(target, meant)) return Reply.STALE
         // Or the focus is on something the model may not type into.
         if (target == null) return if (scene != null && key in SCROLLING) null else Reply.FAILED
         if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) })
@@ -964,9 +976,10 @@ class SkydiveForeground : android.app.Service() {
         return if (done) Reply.DONE else if (now() - since > 500) Reply.FAILED else null
     }
 
-    private fun global(what: Int): Reply {
+    /** @param side the half it is for. -1 when it is for the whole phone. */
+    private fun global(what: Int, side: Int = -1): Reply {
         val ok = ax.performGlobalAction(what)
-        noted(true)
+        noted(true, side)
         peer?.refresh()
         return if (ok) Reply.DONE else Reply.FAILED
     }
@@ -1125,17 +1138,18 @@ class SkydiveForeground : android.app.Service() {
     }
 
     /** Android tells of a new focus some pictures before its own keys follow it. Until they do, Back closes what is in
-     * the window before, on a split screen the other app. */
-    private suspend fun followed() {
+     * the window before, on a split screen the other app.
+     * @param side the half it is for. @param called when the focus was last called to the other one. */
+    private suspend fun followed(seen: Scene, side: Int, called: Long) {
         var last = now()
         var lost = 0L
         while (true) {
             lost = minOf(1_000L, lost + maxOf(0L, now() - last - 40))
             last = now()
-            if (last - maxOf(focusAt, if (halves.isEmpty()) 0 else inputEnd) - lost >= FOLLOW_MS) break
+            if (last - maxOf(focusAt, backAt, if (halves.isEmpty()) 0 else (halves.getOrNull(side) ?: whole).let { maxOf(called, it.inputEnd, it.turnedAt) }) - lost >= FOLLOW_MS) break
             delay(20)
         }
-        look()
+        check(seen, null)
     }
 
     /** The second of two quick taps does not wait for the first to show, but never lands on something new. */
@@ -1208,13 +1222,22 @@ class SkydiveForeground : android.app.Service() {
         return ax.inputStartedAt >= (if (twins) maxOf(area.movedAt, area.turnedAt) else area.movedAt) && now() - ax.inputStartedAt > 60
     }
 
+    /** Whether the keys would go to the other half. Android gives them to whatever opens there, at any time. */
+    private fun elsewhere(front: SkydiveWindows.Target, meant: Int) = front.panes.getOrNull(meant).let { it != null && it.id != front.id }
+
     /** The field to type into. A click or Tab that came before may still be moving the focus. */
-    private suspend fun editor(shot: Shot?, area: Area): SkydiveWindows.Target? {
+    private suspend fun editor(shot: Shot?, area: Area, meant: Int): SkydiveWindows.Target? {
         val began = now()
+        var turns = 0
         // The model has seen what its click did, and still wants to type.
         val shown = shot != null && shot.at > area.inputEnd + SEEN_MS
         while (true) {
             val target = scene?.target
+            if (target != null && elsewhere(target, meant)) {
+                if (++turns > TURNS) return target
+                if (turnTo(meant).let { it == null || it == Reply.DONE }) continue
+                return target
+            }
             val since = now() - maxOf(area.inputEnd, area.turnedAt)
             val joined = target != null && joined(target, area)
             if (target != null && (target.editor != null || target.input != null)) {

@@ -101,7 +101,9 @@ const ACTS = new Set(['computer.click', 'computer.double_click', 'computer.scrol
 const TYPES = new Set(['computer.text', 'computer.press', 'computer.hotkey']);
 const PAUSES = new Set(['computer.sleep', 'computer.wait']);
 /** Keys that leave the app, or carry something from one app to the other. */
-const SHARED = new Set(['back', 'launcher', 'recents', 'notifications', 'quick_settings', 'spotlight', 'address', 'ctrl+c', 'ctrl+x', 'ctrl+v']);
+const SHARED = new Set(['launcher', 'recents', 'notifications', 'quick_settings', 'spotlight', 'address', 'ctrl+c', 'ctrl+x', 'ctrl+v']);
+/** Keys that go into no field. Nobody keeps the keyboard for them. */
+const LOOSE = new Set(['back', 'page_up', 'page_down']);
 
 export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, note, remark) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
@@ -333,7 +335,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
           // or the second of two quick clicks.
           if (['click', 'type_text', 'press_key'].includes(op.method)) {
             const next = follows({half, order});
-            if (next?.keys || op.method === 'click' && next?.type === 'computer.click' && next.place?.x === params.x && next.place?.y === params.y) params.more = true;
+            if (next?.written || op.method === 'click' && next?.type === 'computer.click' && next.place?.x === params.x && next.place?.y === params.y) params.more = true;
           }
         }
         if (foreground && op.method === 'drag' && (phase || command.startsWith('drag '))) params.pointer_drag = true;
@@ -409,10 +411,10 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   /** Never part of a drag. */
   const apart = ({type, button}) => type === 'computer.confirm' || type === 'computer.hold' && button == null;
   const presses = command => Boolean(command) && (['computer.click','computer.double_click'].includes(command.type) || grabs(command));
-  /** Whether this is only for the field that has the keys. */
-  function typed(command) {
+  /** Whether this is only for the half that has the keys. [written]: and goes into a field there. */
+  function typed(command, written) {
     if (command.type === 'computer.text') return true;
-    try { const {key} = phoneKey(command, []); return !SHARED.has(key); }
+    try { const {key} = phoneKey(command, []); return !SHARED.has(key) && !(written && LOOSE.has(key)); }
     catch { return false; }
   }
   /** The half of a picture that this place is in. -1 when it is in none. */
@@ -483,7 +485,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const half = grabs(command) || type === 'computer.release' ? hold ?? -1 : beside(command) || hold >= 0 && !apart(command) ? hold ?? mark ?? side : -1;
       if (type === 'computer.release') hold = undefined;
       const keys = TYPES.has(type);
-      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command),
+      return Object.assign(own, {half:half < 0 ? undefined : half, held, keys, aimed:!keys && mark === undefined, alone:keys && !held && typed(command), written:keys && !held && typed(command, true),
         grab:grabs(command), after:grabs(command) && until(i) === types.length, hold, light:harmless(type), type});
     });
     tip = steps.findLast((_, i) => ready[i].command) ?? tip;

@@ -182,6 +182,44 @@ test('one half goes on while the other one types', async () => {
   assert.deepEqual(close(calls), ['click above', 'hello above']);
 });
 
+test('going back or a page down in one half leaves the other one at work', async () => {
+  for (const [key, name] of [['Escape', 'back'], ['Page_Down', 'page_down'], ['cmd+[', 'back']]) {
+    const {send, open, calls, results, settle} = await phone({hold:method => method === 'press_key'});
+    const done = send(move(10, above), click, press(key), move(20, below), click, move(30, below), click, move(11, above), click);
+    await settle();
+    const half = where => work(calls).filter(one => one.endsWith(where));
+    assert.deepEqual([half('above'), half('below')], [['click above', name + ' above'], ['click below', 'click below']]);
+    // It goes to the half that was pressed, and whatever else is to happen there waits for it.
+    assert.deepEqual(calls.filter(c => c.method === 'press_key').map(c => [c.px, c.py]), [[10, above]]);
+    open.shift().end();
+    await done;
+    assert.equal(work(calls).at(-1), 'click above');
+    assert.equal(results.length, 9);
+    // It goes into no field. So nobody has to keep the keyboard there after the press.
+    assert.deepEqual(close(calls), []);
+  }
+});
+
+test('going back in both halves needs no order', async () => {
+  const {send, open, calls, settle} = await phone({hold:method => method === 'press_key'});
+  const done = send(move(10, above), click, press('Escape'), move(20, below), click, press('Escape'));
+  await settle();
+  assert.deepEqual(calls.filter(c => c.method === 'press_key').map(c => [c.key, c.px, c.py]), [['back', 10, above], ['back', 20, below]]);
+  for (const one of open) one.end();
+  await done;
+});
+
+test('home still waits for both halves', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.y === below});
+  const done = send(move(20, below), click, move(10, above), click, press('cmd+h'), move(30, above), click);
+  await settle();
+  // So does the press before it: nobody may touch anything between the two.
+  assert.deepEqual(work(calls), ['click below']);
+  open.shift().end();
+  await done;
+  assert.deepEqual(calls.filter(c => c.method !== 'skydive_cursor').map(c => c.key ?? c.x), [20, 10, 'launcher', 30]);
+});
+
 test('the phone hears of the text that follows also when it comes in the next message', async () => {
   const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
   const done = [send(move(10, above), click, move(11, above), click)];

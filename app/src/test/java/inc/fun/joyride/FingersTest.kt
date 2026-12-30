@@ -1156,6 +1156,21 @@ class FingersTest {
         }
     }
 
+    @Test fun aKeyKnowsWhenTheFocusCanHaveGoneToTheOtherHalf() {
+        val phone = Phone(parks = true)
+        val tap = phone.tap(1, 1700)
+        phone.run(100)
+        assertEquals(phone.touch(tap).at, phone.fingers.calledTo(1))
+        // From the park it goes to the half that was touched last, whichever that is.
+        phone.page(0, 1000, 900); phone.page(1, 2200, 900)
+        phone.run(300)
+        phone.fingers.release()
+        phone.run(60)
+        val back = phone.parked.single()[1]
+        assertTrue(back in phone.now - 60..phone.now)
+        assertEquals(listOf(back, back), (0..1).map { phone.fingers.calledTo(it) })
+    }
+
     @Test fun whoComesWhileTheFocusGoesBackWaitsForWhoeverNeedsIt() {
         val phone = Phone(parks = true)
         phone.parking = 50

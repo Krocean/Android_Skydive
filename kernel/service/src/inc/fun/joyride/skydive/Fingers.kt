@@ -233,6 +233,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Where the focus is: with an app, on its way to the park, there, or on its way back. And since when. */
     private enum class Focus { HOME, GOES, PARKED, LEAVES }
     private var focus = Focus.HOME
+    /** When it last came back from the park. */
+    private var freed = 0L
     private var focusAt = 0L
     /** When an app last lost it to the park. 0 while nobody knows. */
     private var blurred = 0L
@@ -298,6 +300,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         if (waiting.remove(finger)) over(finger, Reply.STALE)
         else if (turning.remove(finger)) { comes(finger.half, maxOf(came[finger.half], now)); pressed[finger.half] = now }
     }
+    /** When something last called the focus to this half, or it left the park for whichever was touched last. On a phone that takes its time
+     * that counts as later. */
+    fun calledTo(half: Int) = maxOf(came[half] + focusMs - FOCUS_MS, freed)
     /** Android takes the focus to this half, a little later than this. */
     private fun comes(half: Int, at: Long) { came[half] = at; has[half] = true; latest = half }
     /** The focus has come to the park after so long. Nobody tells how long it takes to a half that is touched, but it is about the same. */
@@ -345,6 +350,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         words[half] = maxOf(words[half], until)
     }
     private fun home(now: Long) {
+        if (focus != Focus.HOME) freed = now
         focus = Focus.HOME
         // It may have been there all the same, until now.
         if (blurred == 0L) blurred = now

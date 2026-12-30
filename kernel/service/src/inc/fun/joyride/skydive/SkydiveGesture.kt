@@ -262,14 +262,15 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
      * @param side where they go. On a whole screen it does not matter.
      * @param more others follow at once, if these get in
      * @param then gets them in, and says whether that has worked. What it is given says whether the other half has been left alone until now,
-     * and will be for one more second. Not called when everything was called off. */
-    suspend fun types(side: Int, more: Boolean, then: suspend (still: suspend () -> Boolean) -> Boolean) {
+     * and will be for one more second. And when the focus was last called there. Not called when everything was called off. */
+    suspend fun types(side: Int, more: Boolean, then: suspend (still: suspend () -> Boolean, called: Long) -> Boolean) {
         val free = CompletableDeferred<Reply>()
-        val turn = Finger(maxOf(side, 0), 0, 0, emptyList(), 0, keys = true, over = { free.complete(it) })
+        var called = 0L
+        val turn = Finger(maxOf(side, 0), 0, 0, emptyList(), 0, keys = true, over = { called = fingers.calledTo(1 - maxOf(side, 0)); free.complete(it) })
         var done = false
         try {
             act { add(turn) }
-            if (free.await() == Reply.DONE) done = then { CompletableDeferred<Boolean>().also { act { now -> it.complete(types(turn, now)) } }.await() }
+            if (free.await() == Reply.DONE) done = then({ CompletableDeferred<Boolean>().also { act { now -> it.complete(types(turn, now)) } }.await() }, called)
         } finally { act { now -> typed(turn, done, done && more, now) } }
     }
 
