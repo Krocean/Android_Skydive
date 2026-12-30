@@ -83,6 +83,18 @@ class ParkingTest {
         assertEquals(listOf(true), bench.told.map { it.first })
     }
 
+    @Test fun aThreadThatWasBusyIsNoPhoneThatKeepsIt() {
+        // The check is older than the news of the focus, so Android runs it first.
+        val bench = Bench()
+        bench.parking.take(true); bench.run(20); bench.parking.heard(true); bench.run(100)
+        bench.parking.take(false)
+        bench.now += 500
+        bench.run(1)
+        bench.parking.heard(false)
+        bench.run(1_000)
+        assertEquals(0, bench.stays)
+    }
+
     @Test fun withoutAWindowNothingComes() {
         val bench = Bench().apply { works = false }
         bench.parking.take(true); bench.run(150)

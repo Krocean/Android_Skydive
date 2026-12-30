@@ -28,7 +28,8 @@ internal class Parking(private val set: (Boolean) -> Boolean, private val later:
         if (on) return
         // If it has never come, nobody says that it has gone.
         if (!said) later(GONE_MS) { if (turn == mine && !has) told(false) }
-        later(STAYS_MS) { if (turn == mine && has) stays() }
+        // A thread that was busy until now runs this before it hears of the focus. What it hears is already in line.
+        later(STAYS_MS) { if (turn == mine && has) later(0) { if (turn == mine && has) stays() } }
     }
 
     /** What the window hears. */
