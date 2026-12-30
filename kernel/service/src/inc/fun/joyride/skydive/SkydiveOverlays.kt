@@ -363,11 +363,12 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return one
     }
 
-    /** Marks belong to the window they were drawn on. A message stays for its reading time. */
-    fun targetChanged(available: Boolean, moved: Boolean = true) {
-        if (moved) { inks.forEach(SkydiveInk::clear); for (one in words) one.about = null }
-        pointer.targetChanged(available, moved)
-        other.targetChanged(available && second != null, moved)
+    /** Marks belong to the window they were drawn on. A message stays for its reading time.
+     * @param stays the half of a split screen that still has its window when another one has come in the other half */
+    fun targetChanged(available: Boolean, moved: Boolean = true, stays: Int = -1) {
+        for (i in 0..1) if (moved && i != stays) { inks[i].clear(); words[i].about = null }
+        pointer.targetChanged(available, moved && stays != 0)
+        other.targetChanged(available && second != null, moved && stays != 1)
     }
 
     fun showEndPill(message: String): Boolean {

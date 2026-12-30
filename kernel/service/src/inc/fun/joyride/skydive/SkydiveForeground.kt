@@ -467,7 +467,7 @@ class SkydiveForeground : android.app.Service() {
             gesture?.cancel()
             controls?.finder?.close()
         }
-        enter(next, moved)
+        enter(next, moved, if (before == null) -1 else next.stays(before))
     }
 
     private var divided = emptyList<Rect>()
@@ -504,13 +504,14 @@ class SkydiveForeground : android.app.Service() {
         return org.json.JSONArray(panes.map { org.json.JSONArray(listOf(x(it.box.left), y(it.box.top), x(it.box.right), y(it.box.bottom))) })
     }
 
-    private fun enter(target: SkydiveWindows.Target, moved: Boolean) {
+    /** @param stays see [SkydiveOverlays.targetChanged] */
+    private fun enter(target: SkydiveWindows.Target, moved: Boolean, stays: Int = -1) {
         val next = Scene(++serial, target, chain, blinded)
         scene = next
         recent = next
         scenes[next.id] = next
         generation = next.id
-        controls?.targetChanged(true, moved)
+        controls?.targetChanged(true, moved, stays)
         peer?.refresh()
     }
 

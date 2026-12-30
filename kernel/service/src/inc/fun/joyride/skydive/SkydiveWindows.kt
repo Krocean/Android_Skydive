@@ -657,6 +657,8 @@ class SkydiveWindows : AccessibilityService() {
         /** Whether the same windows are in front. In a split screen the focus goes back and forth between two of them. */
         fun beside(other: Target) = if (panes.isEmpty() || other.panes.isEmpty()) id == other.id && app == other.app
             else panes.map { it.id to it.app } == other.panes.map { it.id to it.app }
+        /** The half that still has the window it had then. -1 for none. */
+        fun stays(then: Target) = panes.indices.firstOrNull { i -> then.panes.getOrNull(i)?.let { it.id == panes[i].id && it.app == panes[i].app } == true } ?: -1
     }
     /** Asks other processes, some of which are slow to answer. Not for the main thread. */
     fun target(): Target? {
