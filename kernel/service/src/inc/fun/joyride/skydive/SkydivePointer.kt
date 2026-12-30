@@ -79,11 +79,14 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private class Course(private val curve: TimeInterpolator) {
         private var since = 0L
         private var ms = 0f
+        private var even = false
         var on = false
             private set
-        fun start(ms: Long) {
+        /** @param even as a finger goes: at one speed, however fast the user wants animations to be. */
+        fun start(ms: Long, even: Boolean = false) {
             since = SystemClock.uptimeMillis()
-            this.ms = ms * ValueAnimator.getDurationScale()
+            this.ms = if (even) ms.toFloat() else ms * ValueAnimator.getDurationScale()
+            this.even = even
             on = this.ms > 0
         }
         fun stop() { on = false }
@@ -91,7 +94,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
             if (!on) return 1f
             val share = ((now - since) / ms).coerceAtLeast(0f)
             if (share >= 1f) on = false
-            return if (on) curve.getInterpolation(share) else 1f
+            return if (!on) 1f else if (even) share else curve.getInterpolation(share)
         }
     }
     private val d = resources.displayMetrics.density
@@ -149,6 +152,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private var ringScale = 1f
     private var ringAlpha = 0f
     private val pulse = Course(AccelerateDecelerateInterpolator())
+    private var still = false
     private val idle = CursorIdle()
     private var rockingSince = 0L
     private val rocking get() = rockingSince > 0
@@ -202,7 +206,10 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
     private fun step(now: Long) {
         trip.at(now).let { tip.set(start.x + ((destination?.x ?: tip.x) - start.x) * it, start.y + ((destination?.y ?: tip.y) - start.y) * it) }
         spring.at(now).let { wide = 1 - dent.x * (1 - it); tall = 1 - dent.y * (1 - it) }
-        if (ringAlpha > 0f) pulse.at(now).let { ringScale = .75f + .25f * it; ringAlpha = 1 - it }
+        if (ringAlpha > 0f) pulse.at(now).let {
+            // Whoever wants no animations still has to see that something is pressed. The ring stands still for as long.
+            if (still) { ringScale = 1f; if (!pulse.on) ringAlpha = 0f } else { ringScale = .75f + .25f * it; ringAlpha = 1 - it }
+        }
         angle = if (rocking) idle.angle(now - rockingSince) else 0f
         if (show() || trip.on || spring.on || pulse.on || rocking) go()
     }
@@ -392,7 +399,8 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         }
     }
 
-    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
+    /** @param along a finger that is down goes there in this time, and the cursor with it. */
+    fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100, along: Boolean = false) {
         if (!available) return
         stepAside()
         waiting = false
@@ -400,7 +408,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         clear = null
         shifts = 0
         if (destination != null) seen = true
-        move(x, y, press, travelMs)
+        move(x, y, press, travelMs, along)
     }
 
     /** The cursor holds the pen: it is where the line is, without a trip of its own. */
@@ -430,7 +438,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         flippedY = at.y + side - tipY > height
     }
 
-    private fun move(x: Float, y: Float, press: Boolean, travelMs: Long) {
+    private fun move(x: Float, y: Float, press: Boolean, travelMs: Long, along: Boolean = false) {
         val new = destination?.equals(x, y) != true
         if (new) destination = PointF(x, y)
         if (width == 0 || height == 0) return
@@ -441,7 +449,7 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
         if (new || !seen) {
             face(PointF(x, y))
             start.set(tip)
-            if (seen) trip.start(travelMs) else trip.stop()
+            if (seen) trip.start(travelMs, along) else trip.stop()
             if (!trip.on) { start.set(x, y); tip.set(x, y) }
             seen = true
         }
@@ -451,7 +459,8 @@ internal class SkydivePointer(context: Context, private val second: Boolean = fa
                 // Start around the target, not on it.
                 ringScale = .75f
                 ringAlpha = 1f
-                pulse.start(220)
+                still = !ValueAnimator.areAnimatorsEnabled()
+                pulse.start(220, even = still)
             }
             dent.set(.18f, .26f)
             spring.start(PRESS_MS)

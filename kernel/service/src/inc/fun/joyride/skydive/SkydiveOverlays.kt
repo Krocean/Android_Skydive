@@ -357,7 +357,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val side = pointers.indexOf(one)
         inks[side].letGo()
         words[side].about = at
-        one.point(x, y, press, travelMs)
+        one.point(x, y, press, travelMs, along = held != null && !press)
         for (near in words) if (near.read?.intersects(one.reach(at)) == true) giveWay(near)
         if (!stays) aside(one)
         return one
