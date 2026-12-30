@@ -108,6 +108,9 @@ class SkydiveForeground : android.app.Service() {
         var tapped: PointF? = null
         /** The place of the field that the next words are for, if a press has shown it. */
         var aim: PointF? = null
+        /** The window it was in, and whether the press has put the focus into a field there. */
+        var on = -1
+        var field = false
         /** Whether the keys may be on their way to another field, since when, and which one had the keyboard before. */
         var moves = false
         var movedAt = 0L
@@ -421,6 +424,9 @@ class SkydiveForeground : android.app.Service() {
         if (lately?.let { it.id == id || it.panes.any { pane -> pane.id == id } } == true) return
         scope.launch { if (withContext(hands) { runCatching { ax.foreign(id) }.getOrDefault(false) }) { blind(); observe() } }
     }
+
+    /** A field in this window has taken the focus. */
+    fun focused(window: Int) { for (area in halves + whole) if (area.on == window && now() - area.inputEnd < OWN_MS) area.field = true }
 
     /** A password field has the focus. Stop the pictures now and ask questions later. */
     fun blind() {
@@ -938,6 +944,8 @@ class SkydiveForeground : android.app.Service() {
         if (seen.chain != chain) return Reply.STALE
         // Android may have told only now that the focus went to the other half after all.
         if (target != null && elsewhere(target, meant)) return Reply.STALE
+        // The press had already put it into a field. What has taken it since came up by itself, and the model has not seen it.
+        if (target != null && area.aim != null && area.field && target.id != area.on && target.id != (seen.target.panes.getOrNull(side)?.id ?: seen.target.id)) return Reply.STALE
         // Or the focus is on something the model may not type into.
         if (target == null) return if (scene != null && key in SCROLLING) null else Reply.FAILED
         if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) }, side)
@@ -983,7 +991,13 @@ class SkydiveForeground : android.app.Service() {
     private suspend fun input(at: PointF?, where: PointF? = at, side: Int = -1, leads: Boolean = true, act: suspend () -> Reply): Reply {
         val areas = begin(where, side)
         // A press on the bar between two halves is in neither. The keys after it go to the one with the focus.
-        if (at != null) for (area in if (areas.size == 2) areas else listOf(whole)) { area.tapped = at; area.aim = at }
+        if (at != null) for (area in if (areas.size == 2) areas else listOf(whole)) {
+            area.tapped = at; area.aim = at
+            val pane = lately?.pane(at.x, at.y)
+            area.on = pane?.id ?: lately?.id ?: -1
+            // It may have it already. Then nobody says so again.
+            area.field = (if (pane == null) lately?.editor else pane.editor)?.let { Rect().also(it::getBoundsInScreen).contains(at.x.toInt(), at.y.toInt()) } == true
+        }
         // Android may report the end of a touch late. Show what it did without waiting for that.
         peer?.refresh(SHOW_MS)
         val reply = act()
