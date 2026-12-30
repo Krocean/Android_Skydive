@@ -27,7 +27,19 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
     private val topInset = wm.maximumWindowMetrics.windowInsets.getInsetsIgnoringVisibility(
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
-    private val banner = SkydiveAnnouncement(ax, announcementMs)
+    /** What is said about one half of a split screen. The other half has words of its own, and neither takes the place or the time
+     * of the other. A whole screen has the first. */
+    private class Words(val banner: SkydiveAnnouncement) {
+        /** Where the model pointed last in this window. Its words belong there. */
+        var about: PointF? = null
+        var picture: Grid? = null
+        var keyboard: Int? = null
+        var length = 0
+        var seat: InkMarks.Box? = null
+        /** Where somebody may be reading. */
+        val read get() = seat?.takeIf { banner.reading }
+    }
+    private val words = List(2) { Words(SkydiveAnnouncement(ax, announcementMs)) }
     private val pointer = SkydivePointer(ax, moved = ::covered)
     /** On a split screen each half has its own. */
     private val other = SkydivePointer(ax, true, ::covered)
@@ -36,7 +48,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val second get() = halves.getOrNull(1)
     /** The last picture, to find calm places in. */
     var sight: () -> Grid? = { null }
-    private fun hand(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) other else pointer
+    private fun side(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) 1 else 0
+    private fun hand(x: Float, y: Float) = pointers[side(x, y)]
     private val ink = SkydiveInk(ax) { x, y -> hand(x, y).let { it.trace(x, y); aside(it) } }
     // The watcher is below these two, and hears nothing of a finger on them.
     private val sign = SkydiveSign(ax, topInset, keys, { at -> met(at); touched(false) }) { covered() }
@@ -84,9 +97,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(ink, MATCH_PARENT, MATCH_PARENT)
         for (one in pointers) addView(one, MATCH_PARENT, MATCH_PARENT)
-        addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
+        for (one in words) addView(one.banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); banner.dismiss(); ink.clear() }
+            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); for (one in words) one.banner.dismiss(); ink.clear() }
         }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.
@@ -108,7 +121,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** @param change what moves without the layer being drawn again. */
     private fun covered(change: SurfaceControl.Transaction? = null) {
         val now = android.os.SystemClock.uptimeMillis()
-        val boxes = pointers.flatMap { it.boxes() } + listOf(banner).filter { it.visibility == View.VISIBLE && it.width > 0 }
+        val boxes = pointers.flatMap { it.boxes() } + words.map { it.banner }.filter { it.visibility == View.VISIBLE && it.width > 0 }
             .map { RectF(it.x, it.y, it.x + it.width, it.y + it.height) } + sign.boxes() + ink.boxes()
         if (boxes == drawn.last().boxes) return
         val next = Drawn(now, boxes)
@@ -187,8 +200,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val sy = (grid?.height ?: 0) / layer.height.toFloat()
         val room = InkMarks.Box(half.left + dp(8), maxOf(half.top, topInset) + dp(8), half.right - dp(8), minOf(half.bottom, layer.height - dp(24)) - dp(8))
         val near = dp(20).toFloat()
-        val off = (ink.boxes() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(), seat?.takeIf { banner.reading },
-            one.clear?.let { RectF(it.x - near, it.y - near, it.x + near, it.y + near).box() })
+        val off = (ink.boxes() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(),
+            one.clear?.let { RectF(it.x - near, it.y - near, it.x + near, it.y + near).box() }) + words.mapNotNull { it.read }
         return Placing.rest(one.room, room, one.aim?.takeIf { half.contains(it.x.toInt(), it.y.toInt()) }?.let { it.x to it.y }, off) {
             grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
         }?.let(one::within)
@@ -219,63 +232,64 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
             if (right < grid.width) grid.busy(right, top, right + BESIDE, bottom) else 0f) > CROWDED
     }
 
-    /** Where the model pointed last in this window. Its words belong there. */
-    private var about: PointF? = null
-    fun about(place: PointF) { about = place }
-    private var picture: Grid? = null
-    private var keyboard: Int? = null
-
-    /** @param grid the last picture, to keep the words off what the app shows. @param floor where the keyboard begins. */
-    fun announce(value: String, grid: Grid?, floor: Int?): Boolean {
-        if (layer.width == 0 || !banner.show(value)) return false
-        picture = grid
-        keyboard = floor
-        seat(value.length)
+    /** @param grid the last picture, to keep the words off what the app shows. @param floor where the keyboard begins.
+     * @param place what they are about. Without it, where the model pointed last. */
+    fun announce(value: String, grid: Grid?, floor: Int?, place: PointF? = null): Boolean {
+        val one = words[if (place == null) 0 else side(place.x, place.y)]
+        if (layer.width == 0 || !one.banner.show(value)) return false
+        if (place != null) one.about = place
+        one.picture = grid
+        one.keyboard = floor
+        one.length = value.length
+        seat(one)
         return true
     }
 
-    private var wordy = 0
     private fun InkMarks.Box.frame() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     private fun RectF.box() = InkMarks.Box(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
-    private var seat: InkMarks.Box? = null
 
-    /** Find a place for the words, beside what they are about and clear of the pointers and the marks. */
-    private fun seat(length: Int) {
-        wordy = length
-        val grid = picture
-        val floor = keyboard
-        val room = InkMarks.Box(dp(12), topInset + dp(8), layer.width - dp(12), minOf(floor ?: layer.height, layer.height - dp(24)) - dp(8))
+    /** Find a place for the words, beside what they are about and clear of the pointers and the marks. On a split screen that is in the half
+     * they are about: in the other one they would hide what is being done there, and go with its next step. */
+    private fun seat(one: Words) {
+        val grid = one.picture
+        val about = one.about
+        fun room(of: Rect?) = InkMarks.Box((of?.left ?: 0) + dp(12), maxOf(of?.top ?: 0, topInset) + dp(8), (of?.right ?: layer.width) - dp(12),
+            minOf(of?.bottom ?: layer.height, one.keyboard ?: layer.height, layer.height - dp(24)) - dp(8))
+        val screen = room(null)
         // One wide shape and one that fits beside something.
-        val sizes = (if (length > 120) listOf(340, 264) else listOf(264, 156))
-            .map { banner.fit(minOf(room.right - room.left, dp(it)), (room.bottom - room.top).coerceAtLeast(1)) }
+        fun sizes(room: InkMarks.Box) = (if (one.length > 120) listOf(340, 264) else listOf(264, 156))
+            .map { one.banner.fit(minOf(room.right - room.left, dp(it)).coerceAtLeast(1), (screen.bottom - screen.top).coerceAtLeast(1)) }
+        var room = halves.getOrNull(words.indexOf(one))?.takeIf { half -> about != null && half.contains(about.x.toInt(), about.y.toInt()) }?.let(::room) ?: screen
+        var sizes = sizes(room).filter { room === screen || it.second <= room.bottom - room.top }
+        // The keyboard may leave too little of a half.
+        if (sizes.isEmpty()) { room = screen; sizes = sizes(room) }
         val sx = (grid?.width ?: 0) / layer.width.toFloat()
         val sy = (grid?.height ?: 0) / layer.height.toFloat()
         val place = Placing.find(sizes, room, about?.let { it.x to it.y }, about?.let { hand(it.x, it.y).reach(it) },
-            ink.boxes().map { it.box() } + pointers.mapNotNull { it.spot }, dp(8)) {
+            ink.boxes().map { it.box() } + pointers.mapNotNull { it.spot } + words.filter { it !== one }.mapNotNull { it.read }, dp(8)) {
             grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
         }
-        banner.layoutParams = (banner.layoutParams as FrameLayout.LayoutParams).apply {
+        one.banner.layoutParams = (one.banner.layoutParams as FrameLayout.LayoutParams).apply {
             width = place.right - place.left
             leftMargin = place.left
             topMargin = place.top
         }
-        seat = place
+        one.seat = place
         // There was no free place. Words are worth more than the pointer.
-        for (one in pointers) if (one.spot?.intersects(place) == true) one.hide()
+        for (pointer in pointers) if (pointer.spot?.intersects(place) == true) pointer.hide()
     }
 
     /** The words give way to a pointer or a mark that comes to where they are. */
-    private fun giveWay() {
-        val from = seat ?: return
-        if (!banner.reading) return
-        seat(wordy)
-        seat?.let { if (it != from) banner.glide((from.left - it.left).toFloat(), (from.top - it.top).toFloat()) }
+    private fun giveWay(one: Words) {
+        val from = one.read ?: return
+        seat(one)
+        one.seat?.let { if (it != from) one.banner.glide((from.left - it.left).toFloat(), (from.top - it.top).toFloat()) }
     }
 
     /** A pointer never lies on words. */
     private fun aside(one: SkydivePointer) {
         val spot = one.spot ?: return
-        if (banner.reading && seat?.intersects(spot) == true || ink.words().any { RectF.intersects(it, spot.frame()) }) one.hide()
+        if (words.any { it.read?.intersects(spot) == true } || ink.words().any { RectF.intersects(it, spot.frame()) }) one.hide()
     }
 
     /** The user wished for another cursor. False when nobody can tell what they want. */
@@ -295,13 +309,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     /** The user took over. Whatever Joyride shows goes at once. */
-    fun hush() { banner.leave(); ink.leave(true) }
+    fun hush() { for (one in words) one.banner.leave(); ink.leave(true) }
 
     /** Words beside the last place may lie on the next one, and so may a pointer that waits. */
     fun unveil(at: PointF) {
         for (one in pointers) if (one.waiting && one.spot?.let { spot -> spot.frame().apply { inset(-dp(20).toFloat(), -dp(20).toFloat()) }.contains(at.x, at.y) } == true) one.yield(at)
         val near = dp(20)
-        if (RectF(banner.x - near, banner.y - near, banner.x + banner.width + near, banner.y + banner.height + near).contains(at.x, at.y)) banner.leave()
+        for (banner in words.map { it.banner })
+            if (RectF(banner.x - near, banner.y - near, banner.x + banner.width + near, banner.y + banner.height + near).contains(at.x, at.y)) banner.leave()
     }
 
     /** The model goes on. Its marks were about the screen as it was.
@@ -310,19 +325,19 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val half = at?.let { halves.firstOrNull { half -> half.contains(it.x.toInt(), it.y.toInt()) } }?.let(::RectF)
         fun here(box: RectF) = half == null || RectF.intersects(box, half)
         if (ink.boxes().any(::here)) ink.leave(moves)
-        if (moves && seat?.frame()?.let(::here) != false) banner.leave()
+        for (one in words) if (moves && one.seat?.frame()?.let(::here) != false) one.banner.leave()
     }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
         if (params.optBoolean("clear")) {
             ink.clear()
-            banner.dismiss()
+            for (one in words) one.banner.dismiss()
             return true
         }
         if (!ink.add(params, width, height)) return false
         val marks = ink.boxes()
-        if (seat?.frame()?.let { seat -> marks.any { RectF.intersects(it, seat) } } == true) giveWay()
+        for (one in words) if (one.seat?.frame()?.let { seat -> marks.any { RectF.intersects(it, seat) } } == true) giveWay(one)
         pointers.forEach(::aside)
         return true
     }
@@ -335,16 +350,16 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         field = null
         val at = PointF(x, y)
         val one = if (held == null) hand(x, y) else if (second == null) pointer else held
-        about = at
+        words[pointers.indexOf(one)].about = at
         one.point(x, y, press, travelMs)
-        if (banner.reading && seat?.intersects(one.reach(at)) == true) giveWay()
+        for (near in words) if (near.read?.intersects(one.reach(at)) == true) giveWay(near)
         if (!stays) aside(one)
         return one
     }
 
     /** Marks belong to the window they were drawn on. A message stays for its reading time. */
     fun targetChanged(available: Boolean, moved: Boolean = true) {
-        if (moved) { ink.clear(); about = null }
+        if (moved) { ink.clear(); for (one in words) one.about = null }
         pointer.targetChanged(available, moved)
         other.targetChanged(available && second != null, moved)
     }
@@ -384,7 +399,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     override fun close() {
         targetChanged(false)
-        banner.dismiss()
+        for (one in words) one.banner.dismiss()
         finder.close()
         sign.close()
         park.close()

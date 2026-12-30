@@ -617,8 +617,11 @@ class SkydiveForeground : android.app.Service() {
         val input = method != "skydive_label" && method != "skydive_ink" && method != "skydive_cursor"
         if (input) {
             fun at(x: String, y: String) = if (p.has(x) && w > 0 && p.optString("key").lowercase() !in SYSTEM) onScreen(p.getDouble(x), p.getDouble(y)) else null
-            controls?.stepping(method == "skydive_scroll" || method == "press_key", at("x", "y") ?: at("px", "py"))
-            main.removeCallbacks(telling)
+            val place = at("x", "y") ?: at("px", "py")
+            controls?.stepping(method == "skydive_scroll" || method == "press_key", place)
+            // What waits to be said about the other half has nothing to do with this step.
+            for ((i, one) in telling.withIndex())
+                if (place == null || divided.getOrNull(1 - i)?.contains(place.x.toInt(), place.y.toInt()) != true) main.removeCallbacks(one)
             main.removeCallbacks(begun)
             main.postDelayed(begun, POINT_MS)
         }
@@ -650,8 +653,10 @@ class SkydiveForeground : android.app.Service() {
     private val pointing = Array(2) { i -> Runnable { aims[i]?.let { controls?.point(it.x, it.y, false) } } }
     private fun hand(at: PointF?) = if (at != null && divided.getOrNull(1)?.contains(at.x.toInt(), at.y.toInt()) == true) 1 else 0
 
-    private var floor: Int? = null
-    private val telling = Runnable { controls?.announce(said, shots.latest?.grid, floor) }
+    /** What is about to be said about each half, or about a whole screen. @param floor where the keyboard begins */
+    private class Saying(val text: String, val about: PointF?, var floor: Int? = null)
+    private val sayings = arrayOfNulls<Saying>(2)
+    private val telling = Array(2) { i -> Runnable { sayings[i]?.let { controls?.announce(it.text, shots.latest?.grid, it.floor, it.about) } } }
 
     /** The last scroll of each half. */
     private val rolling = arrayOfNulls<SkydiveGesture.Coming>(2)
@@ -691,12 +696,14 @@ class SkydiveForeground : android.app.Service() {
             val words = p.getString("text")
             if (controls == null || words.isBlank()) return Reply.STALE
             said = words.trim()
-            if (p.has("px")) controls?.about(onScreen(p.getDouble("px"), p.getDouble("py")))
+            val saying = Saying(said, if (p.has("px")) onScreen(p.getDouble("px"), p.getDouble("py")) else null)
+            val side = hand(saying.about)
+            sayings[side] = saying
             // Words that a step follows only describe it, and the user can see that for themselves.
-            main.removeCallbacks(telling)
+            main.removeCallbacks(telling[side])
             // A move just before them says what they are about. Let it come first.
-            main.postDelayed(telling, if (p.optBoolean("question")) 2 * POINT_MS else TELL_MS)
-            floor = withContext(hands) { ax.keyboardTop() }
+            main.postDelayed(telling[side], if (p.optBoolean("question")) 2 * POINT_MS else TELL_MS)
+            saying.floor = withContext(hands) { ax.keyboardTop() }
             main.removeCallbacks(settle)
             main.postDelayed(settle, SAID_MS) // An answer usually ends the work.
             return Reply.DONE
@@ -706,7 +713,7 @@ class SkydiveForeground : android.app.Service() {
         when (method) {
             "skydive_ink" -> {
                 val clear = p.optBoolean("clear")
-                if (clear) main.removeCallbacks(telling)
+                if (clear) telling.forEach(main::removeCallbacks)
                 // On a split screen it matters what is in this half, not where the focus is or what the other one shows.
                 val here = if (halves.isEmpty() || ax.barred) scene?.target else lately
                 val from = p.optJSONArray("xy")?.takeIf { it.length() > 1 }?.let { onScreen(it.optDouble(0), it.optDouble(1)) }
