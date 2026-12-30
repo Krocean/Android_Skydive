@@ -346,7 +346,7 @@ class SkydiveWindows : AccessibilityService() {
         val asked = android.os.SystemClock.uptimeMillis()
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
-        if (secret) lock(window.id, field) else if (field?.isEditable == true) unlock(window.id, asked)
+        if (secret) lock(window.id, field) else if (field?.isEditable == true && !bare(window.id)) unlock(window.id, asked)
         return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret, field?.takeIf { it.isEditable })
     }
 
@@ -356,7 +356,8 @@ class SkydiveWindows : AccessibilityService() {
     /** Windows that were in a password field when the focus went elsewhere, and that field where Android names it.
      * A browser says nothing of the focus in its page while the other half of a split screen has it. */
     private val locked = java.util.concurrent.ConcurrentHashMap<Int, Lock>()
-    private class Lock(val field: AccessibilityNodeInfo?, /** Where the window was when Android last listed it. */ @Volatile var place: android.graphics.Rect?) {
+    private class Lock(val field: AccessibilityNodeInfo?, /** Where the window was when Android last listed it. */ @Volatile var place: android.graphics.Rect?,
+        /** Whether it has hidden what is typed into it. */ val dots: Boolean) {
         val at = android.os.SystemClock.uptimeMillis()
         /** Another page has been in its place since. */
         @Volatile var gone = false
@@ -364,8 +365,13 @@ class SkydiveWindows : AccessibilityService() {
     private fun lock(window: Int, field: AccessibilityNodeInfo?) {
         val all = windows
         if (locked.size > 8) locked.entries.filter { (id, _) -> all.none { it.id == id } }.minByOrNull { it.value.at }?.let { locked.remove(it.key) }
-        locked[window] = Lock(field, all.firstOrNull { it.id == window }?.place ?: locked[window]?.place)
+        val old = locked[window]
+        locked[window] = Lock(field, all.firstOrNull { it.id == window }?.place ?: old?.place, field != null && (field.isPassword || old?.dots == true && old.field == field))
     }
+    /** Whether a field that has hidden its letters shows them now: somebody has pressed the eye beside it. Many apps and pages make a plain
+     * field of it then, which says nothing of a password. It still holds one, wherever the focus goes. */
+    private fun bare(window: Int) = locked[window]?.takeIf { it.dots }?.field?.let {
+        it.refresh() && !it.isPassword && it.isVisibleToUser && (it.isFocused || !it.text.isNullOrEmpty() && !it.isShowingHintText) } == true
     /** Unless the field has taken the focus since [asked], when the window was asked. */
     private fun unlock(window: Int, asked: Long) { locked[window]?.let { if (it.at < asked) locked.remove(window, it) } }
     /** Also between two sessions. The next one may begin while another window has the focus. */
@@ -374,9 +380,9 @@ class SkydiveWindows : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             // Of a field in its page a browser says no more than this. But an app may only have written something into one.
             if (event.isPassword || locked.containsKey(window)) noted = aside.submit { event.source?.let {
-                if (it.isFocused) { if (it.isPassword) lock(window, it) else locked.remove(window) } } }
+                if (it.isFocused) { if (it.isPassword) lock(window, it) else if (!bare(window)) locked.remove(window) } } }
         } else if (event.isPassword) noted = aside.submit { lock(window, event.source) }
-        else if (event.className == "android.widget.EditText") locked.remove(window)
+        else if (event.className == "android.widget.EditText" && locked.containsKey(window)) noted = aside.submit { if (!bare(window)) locked.remove(window) }
     }
     /** The last of these that somebody had to be asked about. */
     @Volatile private var noted: java.util.concurrent.Future<*>? = null
@@ -719,10 +725,11 @@ class SkydiveWindows : AccessibilityService() {
         // Elsewhere the tree is right: the keyboard is not told when a field goes away and nothing takes its place.
         val typed = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
         if (typed != null && typed.packageName == pkg && SkydiveEditor.sensitive(typed.inputType) && (field ?: root)?.isUnclear() != false) {
-            lock(focused.id, null)
+            lock(focused.id, field)
             hidden = true
             return null
         }
+        if (bare(focused.id)) { hidden = true; return null }
         // The focus has just come back to this window. Its page takes a moment to say where it is now.
         if (field?.isEditable != true && (shut(focused.id) || now - frontAt < LEAVING_MS && locked(focused.id))) { hidden = true; return null }
         // No field is an answer only while Android still lets anybody ask. A menu may have come up over the page just now.
