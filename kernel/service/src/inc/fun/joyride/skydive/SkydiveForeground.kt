@@ -464,7 +464,8 @@ class SkydiveForeground : android.app.Service() {
             next?.let { divide(it.panes) }
             scene = next?.let { Scene(++serial, it, chain, blinded) }
             renew()
-            return
+            // No window may be there yet. Then somebody has to look again.
+            if (next != null) return
         }
         val last = scene
         if (last != null && last.target == next && next.panes.indices.all { next.panes[it].editor == last.target.panes[it].editor }) return
