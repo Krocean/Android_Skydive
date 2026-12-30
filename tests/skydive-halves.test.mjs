@@ -1467,6 +1467,25 @@ test('a drag that a safety check has ended is not carried on as a move', async (
   assert.equal(calls.filter(c => c.method === 'skydive_cursor').length, 1);
 });
 
+test('a drag that is called off leaves the pointer and the keys where they are', async () => {
+  // Below a list was scrolled since, and so the focus is there.
+  const {stream, send, look, calls, typed} = await phone();
+  await send(move(10, above), {type:'computer.drag'}, move(20, below), {type:'computer.scroll', dx:0, dy:-300});
+  await stream.receive({type:'computer.safety.started', check_id:'a'});
+  await stream.receive({type:'computer.safety.finished', check_id:'a', outcome:'allowed'});
+  heard(); await look();
+  await send(text('hello'));
+  assert.deepEqual(typed().map(c => [c.px, c.py]), [[10, above]]);
+  await send({type:'computer.scroll', dx:0, dy:-300});
+  assert.deepEqual([calls.at(-1).x, calls.at(-1).y], [20, below]);
+  // One that is refused has not even come down.
+  const whole = await phone({panes:null, answer:(method, p) => p.phase !== 'down'});
+  await whole.send(move(30, above), {type:'computer.drag'}, {type:'computer.release'});
+  heard(); await whole.look();
+  await whole.send({type:'computer.scroll', dx:0, dy:-300});
+  assert.deepEqual([whole.calls.at(-1).method, whole.calls.at(-1).x, whole.calls.at(-1).y], ['skydive_scroll', 30, above]);
+});
+
 test('nothing builds on a message that never came', async () => {
   for (const panes of [both, null]) {
     const {send, lose, presses, typed, calls} = await phone({panes});

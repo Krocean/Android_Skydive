@@ -844,7 +844,9 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     edits.clear();
     // Home keeps the pointer visible between voice turns. Retain only its
     // settled position. A new input window still resets it before use.
-    if (checks ? grips.size : !cleanVoiceStop || !showCursor || acting.size || grips.size || !Number.isSafeInteger(frame?.input_window))
+    // The phone compares each place with the picture. There the pointer stays where it is, and the keys where the last press was,
+    // also when a finger is called off.
+    if (!checks && (!cleanVoiceStop || !showCursor || acting.size || grips.size || !Number.isSafeInteger(frame?.input_window)))
       { cursor = pressed = undefined; forgotten++; }
     if (grips.size) {
       inputEpoch++;
