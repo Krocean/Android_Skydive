@@ -83,15 +83,14 @@ test('a refusal in one half stops only that half', async () => {
   assert.deepEqual(presses().at(-1), [12, above]);
 });
 
-test('text goes where the last press was and not before a touch in the other half is over', async () => {
+test('text goes where the last press was, whatever the other half is at', async () => {
   const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
   const done = send(move(10, above), click, move(20, below), click, move(30, above), text('hello'), press('Return'));
   await settle();
-  assert.deepEqual(calls.filter(c => c.method === 'type_text'), []);
-  open.shift().end();
-  await done;
   const keys = calls.filter(c => ['type_text', 'press_key'].includes(c.method));
   assert.deepEqual(keys.map(c => [c.method, c.px, c.py]), [['type_text', 20, below], ['press_key', 20, below]]);
+  open.shift().end();
+  await done;
   // The pointer has moved on. The keys have not.
   await send(press('Tab'));
   assert.deepEqual([calls.at(-1).px, calls.at(-1).py], [20, below]);
@@ -164,38 +163,53 @@ test('text does not wait for a pause in the other half', async () => {
   assert.deepEqual(results, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `c${n} succeeded`));
 });
 
-test('nobody touches the other half between a press and its text', async () => {
-  const {send, open, calls, settle} = await phone({hold:method => ['click', 'type_text', 'press_key'].includes(method)});
-  const done = send(move(10, above), click, text('hello'), press('Return'), move(20, below), click, move(30, below), move(11, above), click);
+// Steps after which something follows at once.
+const close = calls => calls.filter(c => c.more).map(c => work([c])[0]);
+
+test('one half goes on while the other one types', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => (p.y ?? p.py) === above && ['click', 'type_text', 'press_key'].includes(method)});
+  const done = send(move(10, above), click, text('hello'), press('Return'), move(20, below), click, move(30, below), click, move(11, above), click);
   await settle();
-  // The other pointer is on its way already.
-  assert.deepEqual(calls.filter(c => c.method === 'skydive_cursor').map(c => [c.x, c.y]), [[10, above], [20, below]]);
-  for (const next of [['click above'], ['hello above'], ['enter above'], ['click below', 'click above']]) {
-    assert.deepEqual(work(calls).slice(-next.length).sort(), next.sort());
-    for (const call of open.splice(0)) call.end();
+  assert.deepEqual(work(calls), ['click above', 'click below', 'click below']);
+  for (const next of ['hello above', 'enter above', 'click above']) {
+    open.shift().end();
     await settle();
+    assert.equal(work(calls).at(-1), next);
   }
+  open.shift().end();
   await done;
-  assert.equal(work(calls).length, 5);
+  // Only the phone knows when a touch in the other half would take the keys away. It is told what belongs together.
+  assert.deepEqual(close(calls), ['click above', 'hello above']);
 });
 
-test('text waits for a finger that is still down in the other half', async () => {
+test('the phone hears of the text that follows also when it comes in the next message', async () => {
+  const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
+  const done = [send(move(10, above), click, move(11, above), click)];
+  await settle();
+  done.push(send(text('hello')));
+  await settle();
+  open.shift().end();
+  await Promise.all(done);
+  assert.deepEqual(work(calls), ['click above', 'click above', 'hello above']);
+  assert.deepEqual(calls.filter(c => c.more).map(c => c.x), [11]);
+});
+
+test('text does not wait for a finger that is still down in the other half', async () => {
   const {send, open, calls, settle} = await phone({hold:(method, p) => p.phase === 'move' || method === 'skydive_scroll'});
   const done = send(move(20, below), drag, move(20, below - 200), release, {type:'computer.scroll', dx:0, dy:300}, move(10, above), click, text('hello'));
   await settle();
-  assert.deepEqual(work(calls), ['down below', 'move below']);
-  open.shift().end();
-  await settle();
-  // It has waited longer than the scroll.
-  assert.deepEqual(work(calls).slice(2), ['up below', 'click above', 'hello above', 'scroll below']);
-  open.shift().end();
+  assert.deepEqual(work(calls).filter(w => w.endsWith('below')), ['down below', 'move below']);
+  assert.deepEqual(work(calls).filter(w => w.endsWith('above')), ['click above', 'hello above']);
+  for (let i = 0; i < 2; i++) { open.shift().end(); await settle(); }
   await done;
+  assert.deepEqual(work(calls).filter(w => w.endsWith('below')), ['down below', 'move below', 'up below', 'scroll below']);
 });
 
-test('nobody touches the other half while something is scrolled between a press and its text', async () => {
+test('nothing has to come at once when something is scrolled between a press and its text', async () => {
   const {send, calls} = await phone();
   await send(move(10, above), click, {type:'computer.scroll', dx:0, dy:300}, text('hello'), move(20, below), click);
-  assert.deepEqual(work(calls), ['click above', 'scroll above', 'hello above', 'click below']);
+  assert.deepEqual(work(calls).filter(w => w.endsWith('above')), ['click above', 'scroll above', 'hello above']);
+  assert.deepEqual(close(calls), []);
 });
 
 test('text for a field that was not pressed waits for both halves', async () => {
@@ -223,16 +237,14 @@ test('text that is sent again goes to the half that was pressed last', async () 
   assert.deepEqual(typed().map(c => [c.px, c.py]), [[10, above], [10, above]]);
 });
 
-test('text in both halves goes in one after the other', async () => {
+test('the phone gets the text for both halves at once', async () => {
   const {send, open, calls, results, settle} = await phone({hold:method => method === 'type_text'});
   const done = send(move(10, above), click, text('one'), move(20, below), click, text('two'), press('Return'));
   await settle();
-  assert.deepEqual(work(calls), ['click above', 'one above']);
-  open.shift().end();
-  await settle();
-  assert.deepEqual(work(calls).slice(2), ['click below', 'two below']);
-  open.shift().end();
+  assert.deepEqual(work(calls).sort(), ['click above', 'click below', 'one above', 'two below']);
+  for (const call of open.splice(0)) call.end();
   await done;
+  assert.equal(work(calls).at(-1), 'enter below');
   assert.ok(results.every(r => r.endsWith('succeeded')));
 });
 
@@ -241,13 +253,13 @@ test('steps that come one by one let one half type while the other pauses', asyn
   const done = [move(20, below), click, {type:'computer.wait', ms:200}, move(30, below), click, move(10, above), click, text('hello')].map(step => send(step));
   await settle();
   assert.deepEqual(work(calls), ['click below', 'click above', 'hello above']);
-  // This belongs to the same field. The other half, which has paused for long enough by now, waits for it too.
+  // This belongs to the same field. The other half has paused for long enough, and goes on.
   done.push(send(press('Return')));
   await new Promise(resolve => setTimeout(resolve, 220));
-  assert.equal(work(calls).length, 3);
+  assert.deepEqual(work(calls).slice(3), ['click below']);
   open.shift().end();
   await Promise.all(done);
-  assert.deepEqual(work(calls).slice(3), ['enter above', 'click below']);
+  assert.deepEqual(work(calls).slice(4), ['enter above']);
 });
 
 test('text for the search is not held up or cut short by the other half', async () => {
@@ -283,7 +295,7 @@ test('a search for an app begins when both halves are through', async () => {
 test('text that is not taken stops only its half', async () => {
   const {send, calls, results} = await phone({answer:method => method === 'type_text' ? 'failed' : true});
   await send(move(10, above), click, text('hello'), press('Return'), move(20, below), click, click);
-  assert.deepEqual(work(calls), ['click above', 'hello above', 'click below', 'click below']);
+  assert.deepEqual(work(calls).sort(), ['click above', 'click below', 'click below', 'hello above']);
   assert.deepEqual(results, ['c1 succeeded', 'c2 succeeded', 'c3 failed', 'c4 skipped', 'c5 succeeded', 'c6 succeeded', 'c7 succeeded']);
 });
 
@@ -694,15 +706,14 @@ test('a stop takes both fingers away', async () => {
   assert.equal(calls.filter(c => c.phase === 'up').length, 0);
 });
 
-test('text after a drag waits for both halves', async () => {
+test('text after a drag goes to the half where that began', async () => {
   const {send, open, calls, settle} = await phone({hold:(method, p) => method === 'click' && p.x === 10});
   const done = send(move(10, above), click, move(20, below), drag, move(200, below), release, text('hello'));
   await settle();
-  assert.deepEqual(fingers(calls), ['click']);
-  open.shift().end();
-  await done;
   assert.deepEqual(calls.slice(-2).map(c => c.phase ?? c.method), ['up', 'type_text']);
   assert.deepEqual([calls.at(-1).px, calls.at(-1).py], [20, below]);
+  open.shift().end();
+  await done;
 });
 
 test('text that came in the next message is not typed after a refusal', async () => {
@@ -1257,7 +1268,7 @@ test('a picture stays as long as steps wait with it, however many come after it'
   }
 });
 
-test('what comes after a drag is no part of it when the phone is still at the drag', async () => {
+test('what comes after a drag waits for that and not for the other half', async () => {
   const {send, open, settle, calls} = await phone({hold:(method, p) => p.phase === 'down' || method === 'click' && p.x === 10 || method === 'type_text'});
   const done = [send(move(20, below), drag, move(30, below), release)];
   await settle();
@@ -1266,23 +1277,15 @@ test('what comes after a drag is no part of it when the phone is still at the dr
   done.push(send(move(40, below)), send(click, text('hello')), send(named(10, above)));
   await settle();
   const made = () => calls.filter(c => c.method === 'click' || c.method === 'type_text').map(c => c.x ?? c.text);
-  // The press above would take the keys away. It comes before the press below or after the text.
   assert.deepEqual(made(), [10]);
   open.find(c => c.phase).end(); await settle();
-  assert.deepEqual(made(), [10]);
-  open.find(c => c.x === 10).end(); await settle();
   assert.deepEqual(made(), [10, 40, 'hello']);
-  open.at(-1).end();
+  for (const call of open.splice(0)) call.end();
   await Promise.all(done);
 });
 
-test('two clicks stay together also when they come one by one', async () => {
-  const {send, open, settle, calls} = await phone({hold:method => method === 'click'});
-  const done = [send(named(10, above))];
-  await settle();
-  done.push(send(move(20, below), click, text('hello')), send(named(10, above)));
-  await settle();
-  for (let i = 0; i < 3; i++) { open.shift().end(); await settle(); await new Promise(resolve => setTimeout(resolve, 100)); }
-  await Promise.all(done);
-  assert.deepEqual(calls.filter(c => c.method !== 'skydive_cursor').map(c => c.x ?? c.text), [10, 10, 20, 'hello']);
+test('the phone hears that the second of two clicks comes at once', async () => {
+  const {send, calls} = await phone();
+  await send(move(10, above), click, click, move(12, above), click, move(20, below), click, move(30, below), click);
+  assert.deepEqual(calls.filter(c => c.method === 'click' && c.more).map(c => c.x), [10]);
 });

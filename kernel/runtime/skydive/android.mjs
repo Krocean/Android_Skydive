@@ -173,14 +173,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   /** Moves, fresh frames and sleeps cannot make it longer. */
   function grab(grip) {
     grip.timer = setTimeout(() => drop(grip.half), timing.input.skydiveHoldMs);
-    Object.assign(grip, Promise.withResolvers());
     grips.add(grip);
     return grip;
   }
   function letGo(grip) {
     clearTimeout(grip.timer);
     grips.delete(grip);
-    grip.resolve();
   }
   /** Take a finger away without dropping what it holds. */
   function giveUp(grip) {
@@ -331,6 +329,12 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
           // As on a desktop, keys go to where the last press was, not to where the pointer is.
           const last = key ?? pressed;
           if (picture.panes && last && params.x === undefined) { params.px = last.x; params.py = last.y; }
+          // Every touch takes the keys to its half. The phone leaves the other one alone until what is typed next is there,
+          // or the second of two quick clicks.
+          if (['click', 'type_text', 'press_key'].includes(op.method)) {
+            const next = follows({half, order});
+            if (next?.keys || op.method === 'click' && next?.type === 'computer.click' && next.place?.x === params.x && next.place?.y === params.y) params.more = true;
+          }
         }
         if (foreground && op.method === 'drag' && (phase || command.startsWith('drag '))) params.pointer_drag = true;
         if (picture.input_window !== undefined) params.input_window = picture.input_window;
@@ -491,42 +495,30 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       const run = steps.slice(from + 1, end), way = run.slice(0, run.findLastIndex(step => step.keys) + 1);
       if (from >= 0) field = steps[from].half;
       if (field !== undefined && way.every(step => step.keys ? step.alone : step.half !== undefined)) {
-        for (const step of way) if (step.keys) step.half = field; else step.along = step.half === field;
+        for (const step of way) if (step.keys) step.half = field;
       } else if (way.length && from >= 0) {
         for (const step of steps.slice(from, grabs(ready[from].command) ? until(from) + 1 : from + 1)) step.half = undefined;
       }
       if (steps.slice(Math.max(from, 0), end).some(step => step.half === undefined)) field = undefined;
       from = end;
     }
-    // An act is what a half does at a stretch: a touch, two clicks that make a double click, or a press and the text that
-    // goes there. Text that comes in the next message goes on with it if it can. A step that needs both halves is part of
-    // none: it waits for the other half, which may be waiting for the end of this.
-    const acts = [...ahead?.acts ?? []], clicked = [...ahead?.clicked ?? []];
-    steps.forEach((step, i) => {
-      const {half, held, keys} = step, {command} = ready[i], click = types[i] === 'computer.click';
-      if (half === undefined) { acts.length = clicked.length = 0; return; }
-      if (held) return;
-      const last = acts[half];
-      if (keys || step.along ? last?.left && (last.types || !last.begun) : click && clicked[half] && last?.left) step.act = last;
-      else if (keys || presses(command) || types[i] === 'computer.scroll') step.act = acts[half] = {half, left:0, types:false, ...Promise.withResolvers()};
-      if (step.act) { step.act.left++; step.act.types ||= keys; }
-      if (!(PAUSES.has(types[i]) && command.ms <= timing.input.doubleTapLimitMs)) clicked[half] = click;
-    });
     if (frame?.panes) worked([0, 1].map(half => steps.filter(step => step.half === half).length));
     trail.push(...steps.filter((_, i) => ready[i].command));
     keep();
     // The model writes its steps one after the other, and the phone may be at the last one by the time the next one is there.
     for (const [half, step] of rolling) if (goesOn(step)) { rolling.delete(half); void rpc('skydive_more', {stream_id, half}).catch(() => {}); }
-    ahead = {field, acts, clicked, revision};
+    ahead = {field, revision};
     return {steps, alone:!along && steps.every(step => step.half === undefined)};
   }
   /** The scroll that the phone is at in each half, as long as it has not been told that another one follows. */
   const rolling = new Map();
-  /** Whether this half scrolls again right after this step. The phone then makes room for both halves to scroll at once. */
-  function goesOn({half, order}) {
+  /** What this half does right after this step, as far as anybody knows. */
+  function follows({half, order}) {
     const next = half !== undefined && trail.find(step => step.order > order && !step.off && !step.no && !step.light && step.type !== 'computer.move' && (step.half ?? half) === half);
-    return Boolean(next) && next.half === half && next.type === 'computer.scroll';
+    return next && next.half === half ? next : undefined;
   }
+  /** Whether it scrolls again. The phone then makes room for both halves to scroll at once. */
+  const goesOn = step => follows(step)?.type === 'computer.scroll';
   /** Words on their way to the user. */
   function say(raw) {
     const {text, question} = phoneWords(raw);
@@ -856,7 +848,6 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       void rpc('skydive_look', {stream_id}).catch(() => {});
     },
     missed:half => { for (const grip of grips) if (half === undefined || (grip.half ?? half) === half) giveUp(grip); },
-    lifted:half => gripped(half)?.promise,
     withdraw:() => { if (confirming) void rpc('skydive_confirm', {stream_id, cancel:true}).catch(() => {}); },
     // Nobody reads and answers a question this fast. Hanging up now would cut the user off.
     mayHangUp:() => !(Date.now() - questionAt < timing.input.answerMs),

@@ -142,8 +142,8 @@ export function desktopCommand(command, cursor, frame) {
 // A call to a phone outlives a message it cannot use. [manners] say what else it does about one:
 // note(what) for the log, withdraw() for an open question to the user, mayHangUp(), now() for a clock that nobody sets,
 // refused(): one was not done, and that has just been told, heard(step, entry): whether whoever has written this knew that by
-// then, and for the halves of a split screen plan(ready, fresh, along, undone): which steps can go on beside others and which
-// belong together, missed(half): one was left out there, and lifted(half): when the finger that is held there has gone.
+// then, and for the halves of a split screen plan(ready, fresh, along, undone): which steps can go on beside others, and
+// missed(half): one was left out there.
 export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, inOrder = false, manners = {}) {
   let lastBatch, serial = 0, busy = 0, revision = 0;
   let tail, waiting = 0;
@@ -325,27 +325,6 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
   const halves = [{}, {}];
   // The steps of both that have not begun, in the order they were sent.
   const line = new Set();
-  // Every touch takes the keys to its half. So while one half has pressed a field and still types there, the other one
-  // touches nothing new. It may move its pointer, wait and speak.
-  let typing;
-  async function begin(act) {
-    const other = halves[1 - act.half];
-    while (typing) await typing.promise;
-    act.begun = true;
-    if (act.types) {
-      typing = act;
-      while (other.act) await other.act.promise;
-      await manners.lifted?.(1 - act.half);
-    }
-    halves[act.half].act = act;
-  }
-  /** One step of it less to come. */
-  function settle(act) {
-    if (--act.left) return;
-    if (typing === act) typing = undefined;
-    if (halves[act.half].act === act) halves[act.half].act = undefined;
-    act.resolve();
-  }
   // Two halves finish in their own time. Answers still leave in the order the steps came.
   const outbox = [];
   function answer(slot, send) {
@@ -422,7 +401,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
     busy++;
     waiting += ready.length;
     const jobs = ready.map(({id, command, stamp, senseless, again, lost}, i) => {
-      const step = steps[i], {half, place, after, act} = step;
+      const step = steps[i], {half, place, after} = step;
       const slot = {};
       outbox.push(slot);
       if (again) {
@@ -434,7 +413,6 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
       const fresh = () => started === revision && !step.off;
       const job = (async () => {
         await Promise.all(before);
-        if (act && !act.begun && fresh()) await begin(act);
         line.delete(step);
         for (const h of own) h.step = step;
         let status = 'skipped', code = 'stale_context';
@@ -457,7 +435,7 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding,
         const result = {command_id:id, status, ...(status !== 'succeeded' && {code:code ?? 'invalid_command'})};
         completed.set(id, result);
         answer(slot, () => tell(step, result, report));
-      })().finally(() => { if (act) settle(act); });
+      })();
       for (const h of own) h.end = job;
       return job;
     });

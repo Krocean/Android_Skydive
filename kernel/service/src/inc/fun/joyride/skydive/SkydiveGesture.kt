@@ -156,37 +156,38 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     /** A window has come up that may need it. */
     fun arrived() = act { release() }
 
-    /** Announces a scroll in a half as soon as anybody knows of it. It takes a moment to find out where its finger goes down,
+    /** Announces a finger in a half as soon as anybody knows of it. It takes a moment to find out where one that scrolls goes down,
      * and the other half can make room for it in the meantime.
-     * @param more another one follows right after it. */
-    inner class Coming(private val side: Int, private var more: Boolean = false) {
+     * @param more another scroll follows right after it.
+     * @param soon false when it may have to wait. Then the focus only stays where it is. */
+    inner class Coming(private val side: Int, private var more: Boolean = false, private val soon: Boolean = true) {
         private var open = side >= 0
         private var over = side < 0
-        init { if (open) act { expect(side, 1) } }
+        init { if (open) act { expect(side, 1, soon) } }
         /** Another one does follow, as it turns out. */
         fun goesOn() {
             if (over) return
             more = true
-            if (!open) { open = true; act { expect(side, 1) } }
+            if (!open) { open = true; act { expect(side, 1, soon) } }
         }
         /** Nobody has to make room for it as long as it does not know itself where it goes down. */
         suspend fun <T> aside(what: suspend () -> T): T {
             if (!open) return what()
-            act { expect(side, -1) }
-            try { return what() } finally { act { expect(side, 1) } }
+            act { expect(side, -1, soon) }
+            try { return what() } finally { act { expect(side, 1, soon) } }
         }
         /** @return what to do when the last finger of this one waits for its turn. Nobody has to expect it any longer. */
         fun last(): Fingers.() -> Unit {
             if (more || !open) return {}
             open = false
-            return { expect(side, -1) }
+            return { expect(side, -1, soon) }
         }
         /** @param done whether it scrolled. If not, whatever was to follow may not come either. */
         fun over(done: Boolean) {
             over = true
             if (!open) return
             open = false
-            val end = Runnable { act { expect(side, -1) } }
+            val end = Runnable { act { expect(side, -1, soon) } }
             if (more && done) main.postDelayed(end, SOON_MS) else end.run()
         }
     }
@@ -199,20 +200,21 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     /** @param on for how long its window needs the focus, on an app and on a page.
      * @param whole Android gets it in one piece. The other finger can only join before or after it.
      * @param after what must happen before anybody else touches.
+     * @param keys words for this half come right after it. Nobody touches the other one until they are in.
      * @param sure called once when it only waits for its turn.
      * @param lands called when it goes down.
      * @param then done as soon as it waits for its turn
      * @param still see [tap]
      * @param fits whether the place is still the right one. Asked when it can soon go down, and again if that takes longer. */
     private suspend fun touch(lane: Int, side: Int, x: Float, y: Float, legs: List<Leg>, on: Pair<Long, Long>, ground: Ground, whole: Boolean,
-        twice: Boolean = false, after: (suspend () -> Unit)? = null, sure: () -> Unit = {}, lands: () -> Unit = {}, then: Fingers.() -> Unit = {}, still: () -> Boolean = { true },
-        fits: suspend () -> Boolean): Reply = coroutineScope {
+        twice: Boolean = false, after: (suspend () -> Unit)? = null, keys: Boolean = false, sure: () -> Unit = {}, lands: () -> Unit = {}, then: Fingers.() -> Unit = {},
+        still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply = coroutineScope {
         val over = CompletableDeferred<Reply>()
         lateinit var finger: Finger
-        finger = Finger(lane, x.toInt(), y.toInt(), legs, binds(on, ground.page), side, whole, twice, keeps = after != null, out = out(side, x, y), over = { over.complete(it) },
+        finger = Finger(lane, x.toInt(), y.toInt(), legs, binds(on, ground.page), side, whole, twice, keeps = after != null, keys = keys, out = out(side, x, y), over = { over.complete(it) },
             ask = asks({ finger }, sure, fits), still = shows(still, lands), wonder = wonders({ finger }, on, ground))
         try {
-            act { add(finger); then() }
+            act { add(finger, ground.page); then() }
             over.await().also { if (it == Reply.DONE) after?.invoke() }
         } finally {
             act { take(finger) }
@@ -236,7 +238,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     private fun binds(on: Pair<Long, Long>, page: Boolean?) = if (page == false) on.first else on.second
     private fun wonders(finger: () -> Finger, on: Pair<Long, Long>, ground: Ground): (() -> Unit)? =
-        if (ground.page != null) null else ({ ground.find { page -> act { know(finger(), binds(on, page)) } } })
+        if (ground.page != null) null else ({ ground.find { page -> act { know(finger(), binds(on, page), page) } } })
 
     /** Do something that moves the focus to this half without a finger. Android does that for every view that is asked to do
      * anything. Nobody in the other half needs the focus then, and whoever will need it there waits until it has settled.
@@ -252,6 +254,21 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
             act { add(turn) }
             return if (free.await() == Reply.DONE) then(::turned) else Reply.STALE
         } finally { turned() }
+    }
+
+    /** Keys and words go to whatever has the focus. So nobody touches the other half until these are in, for a second at most.
+     * @param side where they go. On a whole screen it does not matter.
+     * @param more others follow at once, if these get in
+     * @param then gets them in, and says whether that has worked. What it is given says whether the other half has been left alone until now,
+     * and will be for one more second. Not called when everything was called off. */
+    suspend fun types(side: Int, more: Boolean, then: suspend (still: suspend () -> Boolean) -> Boolean) {
+        val free = CompletableDeferred<Reply>()
+        val turn = Finger(maxOf(side, 0), 0, 0, emptyList(), 0, keys = true, over = { free.complete(it) })
+        var done = false
+        try {
+            act { add(turn) }
+            if (free.await() == Reply.DONE) done = then { CompletableDeferred<Boolean>().also { act { now -> it.complete(types(turn, now)) } }.await() }
+        } finally { act { now -> typed(turn, done, done && more, now) } }
     }
 
     /** A press may have to wait for the other half. Its pointer goes there at once, but nothing rings before it presses: the
@@ -270,15 +287,16 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
 
     /** @param alone nobody may touch the other half meanwhile either.
      * @param fits asked when it can soon go down. @param still asked right before that, on the thread of the fingers.
-     * @param after what must happen before anybody else touches. */
+     * @param after what must happen before anybody else touches. @param keys words for this half come right after it.
+     * @param then done as soon as it waits for its turn */
     suspend fun tap(side: Int, x: Float, y: Float, long: Boolean, ground: Ground, twice: Boolean = false, alone: Boolean = false, after: (suspend () -> Unit)? = null,
-        still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply {
+        keys: Boolean = false, then: Fingers.() -> Unit = {}, still: () -> Boolean = { true }, fits: suspend () -> Boolean): Reply {
         if (holds(if (alone) -1 else side) || !screen.contains(x.toInt(), y.toInt())) return Reply.FAILED
         val leg = Leg(x.toInt(), y.toInt(), if (long) maxOf(ViewConfiguration.getLongPressTimeout() + 200L, LONG_MS) else TAP_MS)
         val lane = if (alone) -1 else lane(side, long)
         val on = if (long) holding else Fingers.HELD to Fingers.PAGE_MS
-        return touch(lane, side, x, y, listOf(leg), on, ground, !long, twice, after, { overlay.point(x, y, false, stays = true) }, { overlay.point(x, y, true) },
-            still = still, fits = fits)
+        return touch(lane, side, x, y, listOf(leg), on, ground, !long, twice, after, keys && !long && side >= 0, { overlay.point(x, y, false, stays = true) },
+            { overlay.point(x, y, true) }, then = then, still = still, fits = fits)
     }
     /** Once a view has made a long press of it, it no longer matters where the focus is. */
     private val holding get() = ViewConfiguration.getLongPressTimeout() + 80L to Fingers.HELD
@@ -362,7 +380,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         touch.expiry = Runnable { cancel(id) }
         held[id] = touch
         main.postDelayed(touch.expiry, holdLimitMs)
-        act { add(touch.finger) }
+        act { add(touch.finger, ground.page) }
         var reply = Reply.STALE
         try { reply = touch.landed.await() } finally {
             if (reply != Reply.DONE) { forget(id, touch); act { take(touch.finger) } }
