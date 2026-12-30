@@ -246,6 +246,18 @@ class SkydiveWindows : AccessibilityService() {
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(half.centerX(), half.centerY()) }?.isApp == false }
     }
 
+    /** How large each window is, as far as anybody has looked. Of one that takes every touch, as a menu does, Android says that it has all of
+     * its half. */
+    private val sizes = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    private fun size(window: AccessibilityWindowInfo, root: AccessibilityNodeInfo) {
+        if (sizes.size > 16) sizes.keys.retainAll(windows.mapTo(HashSet()) { it.id })
+        sizes[window.id] = android.graphics.Rect().also(root::getBoundsInScreen).let { it.width() * it.height() }
+    }
+    /** Whether something smaller than an app is up in this half: a menu, a list, a question. Some of these close when a finger comes down
+     * elsewhere. What nobody has looked at yet may be one. Only the system answers. */
+    fun menu(half: android.graphics.Rect) = windows.any { it.isApp && it.inside(half) &&
+        (it.home != it.id || (sizes[it.id] ?: 0) < half.width() * half.height() / 10 * 9) }
+
     /** Whether a finger here lands in this window, or in one that belongs to it. Only the system answers. */
     fun shows(id: Int, x: Int, y: Int): Boolean {
         val area = android.graphics.Region()
@@ -318,6 +330,7 @@ class SkydiveWindows : AccessibilityService() {
     private fun into(window: AccessibilityWindowInfo): Inside? {
         val root = window.root ?: return null
         val app = root.packageName?.toString() ?: return null
+        size(window, root)
         val asked = android.os.SystemClock.uptimeMillis()
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
@@ -674,6 +687,7 @@ class SkydiveWindows : AccessibilityService() {
             bound
         } else null
         val pkg = root?.packageName?.toString() ?: input?.app ?: return null
+        if (root != null) size(focused, root)
         if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) { hidden = true; return null }
         // On the way out of the app its page is still in front, with whatever stands in that field.
         secret?.let { (app, until) -> if (app == pkg && android.os.SystemClock.uptimeMillis() < until) { hidden = true; return null } }

@@ -15,6 +15,8 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
         val heard = arrayListOf(at to points[0])
         var up = -1L
         var cancelled = false
+        /** Nobody else was down when it came. */
+        var first = false
         val ms get() = up - at
     }
     private class Event(val at: Long, val slice: Fingers.Slice, val piece: Fingers.Piece, val kind: Int, val stop: Fingers.Stop)
@@ -37,6 +39,8 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
     private var cut = false
     /** Something lies over the pixel in the corner. */
     var covered = false
+    /** Halves in which something is up that closes when a finger comes down outside of it. */
+    val menus = booleanArrayOf(false, false)
     var works = true
     var deaf = false
     /** The pixel is told when a finger comes down elsewhere. */
@@ -82,7 +86,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
     val words = ArrayList<Words>()
     /** What comes next when a finger is through. */
     private val then = HashMap<Finger, (Reply) -> Unit>()
-    val fingers: Fingers = Fingers(24, 9f, joinBy, checks, keeps, false, { STEP }, if (parks) park else null) { losses++ }
+    val fingers: Fingers = Fingers(24, 9f, joinBy, checks, keeps, false, { STEP }, if (parks) park else null, { menus[it] }) { losses++ }
 
     fun after(ms: Long, what: () -> Unit) { later += now + ms to what }
     /** It hears one thing after the other. */
@@ -112,7 +116,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
         for (a in slice.pieces) if (a.lifts) assertTrue("nobody comes while another one goes", slice.pieces.none { it.lands && it.start == a.end })
         for (piece in slice.pieces) {
             // Where these come down they must do no harm.
-            if (piece.finger.lane == Fingers.MENDER && piece.lands) assertEquals(0 to 0, piece.way[0].x to piece.way[0].y)
+            if (piece.finger.corner && piece.lands) assertEquals(0 to 0, piece.way[0].x to piece.way[0].y)
             assertTrue("time goes on", piece.way.zipWithNext().all { (a, b) -> b.at > a.at })
             // All of a piece has one pace. So what Android gets is as long as if the finger were always as fast as at its fastest, to and fro.
             fun long(a: Fingers.Stop, b: Fingers.Stop) = hypot((b.x - a.x).toFloat(), (b.y - a.y).toFloat())
@@ -152,7 +156,10 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
     /** What is still to happen of what Android was sent. */
     val planned get() = events.size
     /** Fingers that press on although nobody knows of them any more. One in the corner presses nothing. */
-    val strays get() = (counted - own.values.toSet()).filter { whose[it]?.lane != Fingers.MENDER }
+    val strays get() = (counted - own.values.toSet()).filter { whose[it]?.corner == false }
+    /** It is on the pixel there, for no app. */
+    private val Finger.corner get() = lane == Fingers.MENDER || lane == Fingers.GUARD
+    private var since = 0L
 
     /** The event that ends everything is about the first finger that is down when all is over. */
     fun cancel(last: Fingers.Slice? = null) {
@@ -179,7 +186,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
     private fun run(event: Event) {
         val finger = event.piece.finger
         if (event.kind == DOWN) {
-            if (own.isEmpty()) { numbers = more; more = 0 }
+            if (own.isEmpty()) { numbers = more; more = 0; since = now }
             val number = minOf(numbers, LAST)
             assertFalse("two with one number are one to Android", number in own.values)
             val fits = counted.size == own.size && number !in counted
@@ -189,9 +196,10 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
                 counted += number
                 whose[number] = finger
                 assertEquals("one that joins a finger which nobody knows of can stop the phone", own.values.toSet(), counted)
-                if (finger.lane != Fingers.MENDER) touches += Touch(finger, now)
-                else if (own.size == 1 && !covered) tell(2) { fingers.felt(false) }
-                if (finger.lane != Fingers.MENDER && own.size == 1 && hears) tell(2) { fingers.heard() }
+                val from = since
+                if (!finger.corner) touches += Touch(finger, now).also { it.first = own.size == 1 }
+                else if (own.size == 1 && !covered) tell(2) { fingers.felt(false, from) }
+                if (!finger.corner && own.size == 1 && hears) tell(2) { fingers.heard() }
             }
             numbers++
             return
@@ -204,7 +212,8 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
             if (fits) {
                 counted -= own.getValue(finger)
                 touch?.up = now
-                if (finger.lane == Fingers.MENDER && counted.isEmpty() && !covered) tell(2) { fingers.felt(true) }
+                val from = since
+                if (finger.corner && counted.isEmpty() && !covered) tell(2) { fingers.felt(true, from) }
             }
             own -= finger
         }
@@ -232,7 +241,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
             due.forEach { it.second() }
             // Somebody can end it all at any time, and Android names the first of those that will be there last. Some versions stop
             // when that one has not come yet.
-            if (own.keys.any { it.lane != Fingers.MENDER }) left().firstOrNull()?.let { assertTrue("the one that Android would name is there", it in own) }
+            if (own.keys.any { !it.corner }) left().firstOrNull()?.let { assertTrue("the one that Android would name is there", it in own) }
             now++
         }
         return this
@@ -1629,6 +1638,128 @@ class FingersTest {
         assertEquals(Reply.DONE, phone.replies[next])
     }
 
+    @Test fun aMenuStaysOpenWhileTheOtherHalfIsAtWork() {
+        val all = mapOf<String, Phone.() -> Finger>("tap" to { tap(1, 2200) }, "double tap" to { tap(1, 2200, twice = true) }, "long press" to { press(1, 2200) },
+            "scroll" to { scroll(1, 2200) }, "swipe" to { swipe(1, 2200) }, "page" to { tap(1, 2200, page = true) },
+            "held" to { add(1, 300, 2200, Leg(300, 2200, 1), binds = 480, open = true, out = 300 to 900) })
+        for ((name, make) in all) for (parks in listOf(false, true)) {
+            fun ends(menu: Boolean): Pair<Phone, Finger> {
+                val phone = Phone(parks = parks)
+                phone.menus[0] = menu
+                val finger = phone.make()
+                phone.run(400)
+                phone.fingers.lift(finger, 50, phone.now)
+                phone.run(900)
+                assertEquals(name, Reply.DONE, phone.replies[finger])
+                assertEquals(name, 0, phone.losses)
+                return phone to finger
+            }
+            val (alone, before) = ends(false)
+            val (phone, finger) = ends(true)
+            assertTrue(name, alone.touches.all { it.finger === before && it.first })
+            assertEquals("$name: the menu hears of nothing", 0, phone.touches.count { it.first })
+            assertEquals("$name: its app has the same of it", alone.touches.map { it.points.first() to it.points.last() }, phone.touches.map { it.points.first() to it.points.last() })
+            if (name == "scroll") assertTrue("${phone.speed(finger)}", phone.speed(finger) < 140)
+            assertEquals(name, alone.touches.map { it.ms }.sum().toFloat(), phone.touches.map { it.ms }.sum().toFloat(), 12f)
+            assertEquals("$name: it comes just as soon", alone.touches[0].at, phone.touches[0].at)
+            assertTrue(name, phone.told.getValue(finger) - alone.told.getValue(before) < 12)
+            // In its own half a finger closes it, as it should.
+            assertTrue(name, phone.tap(0, 600).let { phone.run(400); phone.touch(it).first })
+        }
+    }
+
+    @Test fun aMenuThatHasOnlyJustComeStaysToo() {
+        for (later in 0L..600L step 7) {
+            val phone = Phone()
+            phone.tap(0, 600)
+            phone.run(100 + later)
+            val tap = phone.tap(1, 2200)
+            phone.run(300)
+            // Nobody knows yet whether that press has opened one. It was over after 45 ms.
+            assertEquals("$later", later >= 245, phone.touch(tap).first)
+            assertEquals("$later", 45, phone.touch(tap).ms)
+        }
+    }
+
+    @Test fun twoThatComeAtOnceNeedNoGuard() {
+        for (half in 0..1) for (way in listOf(0, -400)) {
+            val phone = Phone()
+            phone.menus[half] = true
+            fun one(lane: Int) = if (way == 0) phone.add(lane, 500, if (lane == 0) 900 else 2200, Leg(500, if (lane == 0) 900 else 2200, 45), whole = true)
+                else phone.scroll(lane, if (lane == 0) 900 else 2200, way)
+            val (above, below) = one(0) to one(1)
+            phone.run(500)
+            val (a, b) = phone.touch(above) to phone.touch(below)
+            assertEquals(listOf(Reply.DONE, Reply.DONE), listOf(above, below).map { phone.replies[it] })
+            assertEquals("at the same time", a.at, b.at)
+            assertEquals("the one in the half of the menu comes first", listOf(half == 0, half == 1), listOf(a.first, b.first))
+        }
+    }
+
+    /** The guard has gone by then. */
+    @Test fun aMenuCanBeUsedWhileTheOtherHalfHoldsAFinger() {
+        for (parks in listOf(false, true)) {
+            val phone = Phone(parks = parks)
+            phone.menus[0] = true
+            val held = phone.add(1, 300, 2200, Leg(300, 2200, 1), binds = 0, open = true, out = 300 to 900)
+            phone.run(60)
+            val tap = phone.add(0, 500, 600, Leg(500, 600, 45), whole = true)
+            phone.run(100)
+            assertEquals(Reply.DONE, phone.replies[tap])
+            assertFalse(phone.touches.any { it.first })
+            phone.fingers.lift(held, 50, phone.now)
+            phone.run(300)
+            assertEquals(Reply.DONE, phone.replies[held])
+        }
+    }
+
+    @Test fun oneThatIsCalledOffBesideAGuardIsCancelled() {
+        for (at in 1L..90L) {
+            val phone = Phone(checks = true).apply { menus[0] = true }
+            phone.tap(1, 2300)
+            phone.run(600)
+            val press = phone.press(1, 2200)
+            phone.run(at)
+            phone.fingers.take(press)
+            phone.run(300)
+            assertEquals("$at", Reply.STALE, phone.replies[press])
+            phone.touches.singleOrNull { it.finger === press }?.let {
+                assertTrue("$at: it is cancelled where it is", it.cancelled && it.points.all { p -> p == 300 to 2200 })
+                assertTrue("$at: ${it.ms}", it.ms <= at + 24)
+            }
+            assertTrue("$at", phone.counted.isEmpty() && phone.fingers.through)
+        }
+    }
+
+    @Test fun aGuardThatIsCutShortLeavesNothing() {
+        for (user in listOf(false, true)) for (at in 1L..110L) {
+            val phone = Phone(checks = true).apply { menus[0] = true }
+            phone.tap(1, 2300)
+            phone.run(600)
+            phone.press(1, 2200)
+            phone.run(at)
+            if (user) phone.user() else phone.cancel()
+            phone.run(300)
+            assertTrue("$user $at: ${phone.strays}", phone.strays.isEmpty())
+            phone.run(5_000)
+            assertTrue("$user $at: ${phone.counted}", phone.counted.isEmpty() && phone.fingers.through)
+            val tap = phone.tap(1, 2300)
+            phone.run(300)
+            assertEquals("$user $at", Reply.DONE, phone.replies[tap])
+            assertFalse("$user $at", phone.touch(tap).first)
+        }
+    }
+
+    @Test fun whereThePixelCannotBeFeltThereIsNoGuard() {
+        val phone = Phone(checks = true).apply { covered = true; menus[0] = true }
+        phone.tap(1, 2300)
+        phone.run(6_000)
+        val tap = phone.tap(1, 2200)
+        phone.run(300)
+        assertEquals(Reply.DONE, phone.replies[tap])
+        assertTrue(phone.touch(tap).first)
+    }
+
     @Test fun theUsersFingerIsLeftAlone() {
         for (urgent in listOf(false, true)) for (at in 10L..480L step 5) {
             val phone = Phone(checks = true)
@@ -2232,10 +2363,14 @@ class FingersTest {
         val asked = mender.next(1_000, idle = true, asks = true)!!
         mender.report(asked, true, 1_002)
         // One of its own that came late. It may be there to stay.
-        mender.felt(gone = false)
+        mender.felt(gone = false, from = 1_001)
         assertNull(mender.next(1_003, idle = true, asks = true))
         assertTrue(mender.doubt)
-        mender.felt(gone = true)
+        // And a guard that has gone just before.
+        mender.felt(gone = true, from = 990)
+        assertNull(mender.next(1_003, idle = true, asks = true))
+        assertTrue(mender.doubt)
+        mender.felt(gone = true, from = 1_001)
         assertNull(mender.next(1_004, idle = true, asks = true))
         assertFalse(mender.doubt)
     }
@@ -2266,7 +2401,7 @@ class FingersTest {
     @Test fun whateverHappensNothingIsLeft() {
         repeat(80) { seed ->
             val random = Random(seed)
-            val phone = Phone(checks = true, keeps = seed % 5 > 0).apply { hears = seed % 2 == 0; covered = seed % 7 == 6 }
+            val phone = Phone(checks = true, keeps = seed % 5 > 0).apply { hears = seed % 2 == 0; covered = seed % 7 == 6; menus[seed % 2] = seed % 3 == 2 }
             val all = ArrayList<Finger>()
             repeat(40) {
                 val lane = if (random.nextInt(8) == 0) -1 else random.nextInt(2)
@@ -2299,6 +2434,8 @@ class FingersTest {
             val random = Random(seed)
             val phone = Phone(checks = seed % 2 == 0, joinBy = if (seed % 3 == 0) 250 else Long.MAX_VALUE, parks = seed % 5 > 0)
             if (seed % 5 == 4) phone.parking = null
+            if (seed % 7 > 3) phone.menus[seed % 2] = true
+            if (seed % 7 > 5) phone.menus.fill(true)
             val all = ArrayList<Finger>()
             repeat(40) {
                 val lane = if (random.nextInt(8) == 0) -1 else random.nextInt(2)
@@ -2316,6 +2453,8 @@ class FingersTest {
             assertTrue("$seed", phone.fingers.idle && all.all { it in phone.replies } && phone.counted.isEmpty())
             assertTrue("$seed: the focus is back", phone.parked.all { it[1] < Long.MAX_VALUE })
             assertEquals("$seed", 0, phone.losses)
+            // Nobody closes a menu of the other half.
+            assertTrue("$seed", phone.touches.none { it.first && it.finger.lane >= 0 && phone.menus[1 - it.finger.lane] })
             // In one half there is never more than one.
             for (lane in 0..1) phone.touches.filter { it.finger.lane == lane }.zipWithNext { a, b -> assertTrue("$seed", b.at >= a.up) }
         }

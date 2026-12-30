@@ -45,9 +45,9 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
     internal val endY = legs.lastOrNull()?.y ?: startY
     /** What happens when it lifts before that: next to nothing to what goes up or down, but something that goes sideways could be
      * thrown away, a button clicks, and what is held would be dropped. */
-    internal val harm = if (open) 3 else if (endX == startX && endY == startY) 2 else if (abs(endX - startX) > abs(endY - startY)) 1 else 0
+    internal val harm = if (lane == Fingers.GUARD) -1 else if (open) 3 else if (endX == startX && endY == startY) 2 else if (abs(endX - startX) > abs(endY - startY)) 1 else 0
     /** It scrolls. That works without the focus too, as long as nobody takes that from its window meanwhile. */
-    internal val glides = harm < 2
+    internal val glides = harm in 0..1
     /** Where Android has it when everything that was sent is over. */
     internal var x = startX
     internal var y = startY
@@ -122,6 +122,10 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
  * is in neither of them. No finger takes it from there, so nobody loses it, and to press or scroll something nobody needs it.
  * Only keys go where the focus is. It goes back for them, and when one half has nothing more to do.
  *
+ * A menu closes when a finger comes down outside of it. Android tells it so only of a finger that comes when nobody else is down, and
+ * never of one on a window above it. So that the menu of one half stays while the other half works, a finger that does nothing comes
+ * right before the one that works there: a guard, on our own pixel in the corner. It leaves as soon as it may.
+ *
  * @param slop how far a finger moves before Android takes it for more than a press, in pixels.
  * @param pace pixels in a millisecond for a finger that goes back to where it came from.
  * @param joinBy how long after the first finger another one may join it.
@@ -131,9 +135,10 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
  * has reported the other one gone.
  * @param step how often Android looks where the fingers are.
  * @param park where the focus can be kept from both halves. Null when there is no such place.
+ * @param menu whether something is up in a half that may close when a finger comes down outside of it.
  * @param lost told when somebody else took the fingers away, and whether two were at work. */
 internal class Fingers(private val slop: Int, private val pace: Float, private val joinBy: Long, private val checks: Boolean, keeps: Boolean,
-    private val apart: Boolean, private val step: () -> Long, private val park: Park? = null,
+    private val apart: Boolean, private val step: () -> Long, private val park: Park? = null, private val menu: (half: Int) -> Boolean = { false },
     private val lost: (together: Boolean) -> Unit = {}) {
 
     /** A window in neither half that can have the focus. */
@@ -214,6 +219,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private val came = longArrayOf(0, 0)
     private var latest = 0
     private val gone = ArrayList<Finger>()
+    /** When a press in each half was last over, or words went in. They may have opened a menu that nobody knows of yet. */
+    private val pressed = longArrayOf(-OPENS_MS, -OPENS_MS)
     /** Whether the window of a half may have the focus. One that has lost it to the park cannot lose it again before it has it back. */
     private val has = booleanArrayOf(true, true)
     /** How long it took to the park the last few times, and so how long a finger must wait for it on this phone. */
@@ -289,7 +296,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** The focus goes to its half now without a finger, or not at all. */
     fun turned(finger: Finger, now: Long) {
         if (waiting.remove(finger)) over(finger, Reply.STALE)
-        else if (turning.remove(finger)) comes(finger.half, maxOf(came[finger.half], now))
+        else if (turning.remove(finger)) { comes(finger.half, maxOf(came[finger.half], now)); pressed[finger.half] = now }
     }
     /** Android takes the focus to this half, a little later than this. */
     private fun comes(half: Int, at: Long) { came[half] = at; has[half] = true; latest = half }
@@ -327,7 +334,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         val half = finger.half
         if (typist[half] !== finger) return
         typist[half] = null
-        if (done) gone.removeAll { it.half == half && it.keys && it.until <= finger.from && !lifting(it) }
+        if (done) { gone.removeAll { it.half == half && it.keys && it.until <= finger.from && !lifting(it) }; pressed[half] = now }
         words[half] = if (more && now < typing[half] + TYPES_MS) minOf(words[half], now + MORE_MS) else 0
     }
     /** Nobody expects any more words. Those that are on their way still come. */
@@ -367,13 +374,16 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private fun stop(x: Int, y: Int, ms: Long) = listOf(Leg(x, y, ms), Leg(if (x > 0) x - 1 else 1, y, 1))
     /** How long that takes. As long as another finger moves, an app still hears of one that lies still. That other one may have been sent to
      * its end already. */
-    private fun forgets(one: Finger) = if (down.size > 1 || tail > one.free) FORGET_MS else STOP_MS
+    private fun forgets(one: Finger) = if (beside(one) || tail > one.free) FORGET_MS else STOP_MS
+    /** Whether another finger is down that does something. */
+    private fun beside(one: Finger) = down.any { it !== one && it.lane != GUARD }
 
     /** Take a finger away without pressing or dropping anything. */
     fun take(finger: Finger) {
         if (keeper === finger) keeper = null
         if (waiting.remove(finger)) return over(finger, Reply.STALE)
-        if (finger.done || finger.taken) return
+        // A guard goes by itself.
+        if (finger.done || finger.taken || finger.lane == GUARD) return
         finger.taken = true
         if (finger !in down) return
         finger.open = false
@@ -393,8 +403,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** The user has touched the screen, or anything else that Android may have mixed up with these fingers.
      * @param at when that was. The news of it may be slow. */
     fun doubt(now: Long, at: Long) { calm = now + CALM_MS; if (!idle || cut != null) met = at; mender.ask() }
-    /** The pixel in the corner has felt a finger of a service. @param gone it is up again. */
-    fun felt(gone: Boolean) = mender.felt(gone)
+    /** The pixel in the corner has felt a finger of a service. @param gone it is up again. @param from when it came down. */
+    fun felt(gone: Boolean, from: Long) { if (!gone && from >= began) unheard = false; mender.felt(gone, from) }
     /** It has heard that one came down elsewhere. It does so for every finger that comes when nobody is down. Android reports touches as
      * done even when it refuses them all, and what another service has left makes it do so. */
     fun heard() { hears = true; unheard = false }
@@ -576,6 +586,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         val lifts = if (all.size < 2) null else all.minBy { it.harm }
         return all.map { one ->
             if (one !== lifts) Mender.Left(number(one), one.x, one.y)
+            else if (one.lane == GUARD) Mender.Left(number(one), one.x, one.y, 1)
             else home(one, true).let { way -> way.last().let { Mender.Left(number(one), it.x, it.y, if (it.ms == 0L) 1 else LIES_MS, way.first().x to way.first().y) } }
         }
     }
@@ -633,7 +644,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         // A new gesture takes away what is still under way.
         if (sent.isNotEmpty()) { call(now) { tail }; return null }
         call(now) { now }
-        val group = chosen(now)
+        val group = guarded(chosen(now), now)
         if (group.isEmpty()) return null
         group.firstOrNull { !it.still() }?.let { take(it); return first(now) }
         numbers = 0
@@ -646,6 +657,19 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         unheard = true
         deaf = Long.MAX_VALUE
         return slice(now, group)
+    }
+
+    /** Nobody comes down first who would close a menu in the other half. Two that come at once and are gone together can come the other way
+     * round. Else one of them has a guard, and nobody joins these two. */
+    private fun guarded(all: List<Finger>, now: Long): List<Finger> {
+        val first = all.firstOrNull()?.takeIf { it.lane >= 0 && !mender.blind } ?: return all
+        // What has only just come up in a half that is touched at the same moment was not there for whoever wanted that.
+        fun closes(one: Finger) = menu(1 - one.half) || all.size == 1 && now < pressed[1 - one.half] + OPENS_MS
+        if (!closes(first)) return all
+        val other = all.getOrNull(1)?.takeIf { !closes(it) }
+        if (other != null && !other.twice && other.left == first.left) return listOf(other, first)
+        val one = all.minBy(waiting::indexOf)
+        return if (one === other) listOf(one) else listOf(Finger(GUARD, 0, 0, emptyList(), 0, -1), one)
     }
 
     /** Who goes down now: the one after which the other has to wait less, or both when they do not disturb each other. The one
@@ -809,7 +833,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Some are down. */
     private fun more(now: Long): Slice? {
         // A press that was to be cancelled has gone back to its button. When the other one is called off too, it may have to lift.
-        if (down.size > 1) for (one in down) if (one.taken && (!one.backing || one.harm == 2 && !one.lifts && leaves(one))) back(one, now)
+        for (one in down) if (one.taken && beside(one) && (!one.backing || one.harm == 2 && !one.lifts && leaves(one))) back(one, now)
         // The way of a scroll ends so that nothing is thrown when the finger lifts there and then. If it may have been held up on its way, it
         // has to be forgotten how fast it was. The same goes for one that lies still there while another one moves, because then an app
         // hears that it does.
@@ -1084,7 +1108,13 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         return Long.MAX_VALUE
     }
 
-    private fun up(one: Finger, at: Long) { one.until = at; down -= one; if (one.half >= 0) gone += one }
+    private fun up(one: Finger, at: Long) {
+        one.until = at
+        down -= one
+        if (one.half < 0) return
+        gone += one
+        if (one.harm > 1) pressed[one.half] = at
+    }
 
     /** How long a finger still lies where it is when the next slice begins. Android is through with a slice when there is
      * nothing more to see, and that can be before its time is over. It can also be ahead of what is known here, and no rest
@@ -1297,6 +1327,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         /** What a scroll takes. */
         private const val LONG_MS = 120L
         const val MENDER = -2
+        const val GUARD = -3
+        /** From a press until a menu that it opens is known to be there. */
+        private const val OPENS_MS = 300L
     }
 }
 

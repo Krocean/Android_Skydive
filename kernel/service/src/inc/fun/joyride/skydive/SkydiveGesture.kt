@@ -108,7 +108,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         step = { (1000 / display.refreshRate).toLong() }, park = object : Fingers.Park {
             override val open get() = overlay.park.open && clear()
             override fun take(on: Boolean) { main.post { overlay.park.take(on) } }
-        }, lost = { together -> main.post { taken(together) } })
+        }, menu = { side -> halves().getOrNull(side)?.let(ax::menu) == true }, lost = { together -> main.post { taken(together) } })
     private val go = Runnable { strokes.go() }
     private val strokes: Strokes = Strokes(fingers, ::send, SystemClock::uptimeMillis) { at -> hand.removeCallbacks(go); hand.postAtTime(go, at) }
 
@@ -149,8 +149,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         // Later versions tell the user's finger from ours.
         if (Build.VERSION.SDK_INT in 35..36) act { now -> doubt(now, at) }
     }
-    /** The pixel in the corner has felt a finger of a service come down, or go. */
-    fun felt(gone: Boolean) = act { felt(gone) }
+    /** The pixel in the corner has felt a finger of a service come down, or go. @param from when it came down. */
+    fun felt(gone: Boolean, from: Long) = act { felt(gone, from) }
     /** It has heard one of a service come down somewhere else. */
     fun heard() = act { heard() }
     /** The focus has come to its park, or has left it. */

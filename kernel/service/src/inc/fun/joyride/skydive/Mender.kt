@@ -52,6 +52,7 @@ internal class Mender(private val checks: Boolean, always: Boolean) {
     private var leader: Slice? = null
     private var led = 0L
     private var answered = false
+    private var asked = 0L
     private var until = 0L
     /** The pixel has felt a touch before. */
     private var proven = false
@@ -112,9 +113,10 @@ internal class Mender(private val checks: Boolean, always: Boolean) {
     }
 
     /** The pixel has felt a finger. Only the touch that asks lifts there. One that just comes down may be there to take another
-     * one away, and be left itself. */
-    fun felt(gone: Boolean) {
-        if (!gone) came = true else { answered = true; proven = true; blind = false }
+     * one away, and be left itself.
+     * @param from when it came down. The news of one that was there before may be late. */
+    fun felt(gone: Boolean, from: Long) {
+        if (!gone) came = true else if (from >= asked) { answered = true; proven = true; blind = false }
     }
 
     /** @param idle everything that was sent has been reported.
@@ -141,10 +143,10 @@ internal class Mender(private val checks: Boolean, always: Boolean) {
             tidy = false
         }
         if (todo.isEmpty()) {
-            val asked = probe
-            if (asked == null && !blind) { answered = false; todo += tap().also { probe = it } }
-            else if (asked != null && answered) { doubt = false; midway = false; keeps = keeps || mended; return null }
-            else if (asked != null && now < until) { wake = until; return null }
+            val question = probe
+            if (question == null && !blind) { answered = false; asked = now; todo += tap().also { probe = it } }
+            else if (question != null && answered) { doubt = false; midway = false; keeps = keeps || mended; return null }
+            else if (question != null && now < until) { wake = until; return null }
             else {
                 val round = rounds.removeFirstOrNull()
                 if (round == null) {

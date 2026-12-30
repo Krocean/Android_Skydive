@@ -52,8 +52,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private var sheet: View? = null
     /** Told about each finger of the user that lands anywhere, and when it did. */
     var met: (at: Long) -> Unit = {}
-    /** Told about a finger of a service on the pixel in the corner. It has come down, or it is up again. */
-    var felt: (gone: Boolean) -> Unit = {}
+    /** Told about a finger of a service on the pixel in the corner. It has come down, or it is up again. And when it came down. */
+    var felt: (gone: Boolean, from: Long) -> Unit = { _, _ -> }
     /** Told about one that comes down anywhere else. */
     var heard: () -> Unit = {}
     /** That pixel stays when the rest goes, until [unwatch]. */
@@ -72,8 +72,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
                     if (!sign.answers(event.rawX, event.rawY)) touched(false)
                 }
             } else when (action) {
-                MotionEvent.ACTION_DOWN -> felt(false)
-                MotionEvent.ACTION_UP -> felt(true)
+                MotionEvent.ACTION_DOWN -> felt(false, event.downTime)
+                MotionEvent.ACTION_UP -> felt(true, event.downTime)
                 MotionEvent.ACTION_OUTSIDE -> heard()
             }
             true
