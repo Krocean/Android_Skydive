@@ -50,7 +50,9 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     var sight: () -> Grid? = { null }
     private fun side(x: Float, y: Float) = if (second?.contains(x.toInt(), y.toInt()) == true) 1 else 0
     private fun hand(x: Float, y: Float) = pointers[side(x, y)]
-    private val ink = SkydiveInk(ax) { x, y -> hand(x, y).let { it.trace(x, y); aside(it) } }
+    /** Each hand draws with a pen of its own, at the same time as the other one. A line is of the hand that begins it. */
+    private val inks = pointers.map { one -> SkydiveInk(ax) { x, y -> one.trace(x, y); aside(one) } }
+    private fun marks() = inks.flatMap { it.boxes() }
     // The watcher is below these two, and hears nothing of a finger on them.
     private val sign = SkydiveSign(ax, topInset, keys, { at -> met(at); touched(false) }) { covered() }
     val finder = SkydiveFinder(ax, { at -> met(at); touched(true) }, ::restyle) { view ->
@@ -95,11 +97,11 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        addView(ink, MATCH_PARENT, MATCH_PARENT)
+        for (one in inks) addView(one, MATCH_PARENT, MATCH_PARENT)
         for (one in pointers) addView(one, MATCH_PARENT, MATCH_PARENT)
         for (one in words) addView(one.banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); for (one in words) one.banner.dismiss(); ink.clear() }
+            if (oldR > oldL && r - l != oldR - oldL) post { sign.place(); for (one in words) one.banner.dismiss(); inks.forEach(SkydiveInk::clear) }
         }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.
@@ -122,7 +124,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     private fun covered(change: SurfaceControl.Transaction? = null) {
         val now = android.os.SystemClock.uptimeMillis()
         val boxes = pointers.flatMap { it.boxes() } + words.map { it.banner }.filter { it.visibility == View.VISIBLE && it.width > 0 }
-            .map { RectF(it.x, it.y, it.x + it.width, it.y + it.height) } + sign.boxes() + ink.boxes()
+            .map { RectF(it.x, it.y, it.x + it.width, it.y + it.height) } + sign.boxes() + marks()
         if (boxes == drawn.last().boxes) return
         val next = Drawn(now, boxes)
         if (change != null) change.addTransactionCommittedListener(Runnable::run) { next.taken = android.os.SystemClock.uptimeMillis() }
@@ -200,7 +202,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val sy = (grid?.height ?: 0) / layer.height.toFloat()
         val room = InkMarks.Box(half.left + dp(8), maxOf(half.top, topInset) + dp(8), half.right - dp(8), minOf(half.bottom, layer.height - dp(24)) - dp(8))
         val near = dp(20).toFloat()
-        val off = (ink.boxes() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(),
+        val off = (marks() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(),
             one.clear?.let { RectF(it.x - near, it.y - near, it.x + near, it.y + near).box() }) + words.mapNotNull { it.read }
         return Placing.rest(one.room, room, one.aim?.takeIf { half.contains(it.x.toInt(), it.y.toInt()) }?.let { it.x to it.y }, off) {
             grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
@@ -266,7 +268,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val sx = (grid?.width ?: 0) / layer.width.toFloat()
         val sy = (grid?.height ?: 0) / layer.height.toFloat()
         val place = Placing.find(sizes, room, about?.let { it.x to it.y }, about?.let { hand(it.x, it.y).reach(it) },
-            ink.boxes().map { it.box() } + pointers.mapNotNull { it.spot } + words.filter { it !== one }.mapNotNull { it.read }, dp(8)) {
+            marks().map { it.box() } + pointers.mapNotNull { it.spot } + words.filter { it !== one }.mapNotNull { it.read }, dp(8)) {
             grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
         }
         one.banner.layoutParams = (one.banner.layoutParams as FrameLayout.LayoutParams).apply {
@@ -289,7 +291,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     /** A pointer never lies on words. */
     private fun aside(one: SkydivePointer) {
         val spot = one.spot ?: return
-        if (words.any { it.read?.intersects(spot) == true } || ink.words().any { RectF.intersects(it, spot.frame()) }) one.hide()
+        if (words.any { it.read?.intersects(spot) == true } || inks.any { ink -> ink.words().any { RectF.intersects(it, spot.frame()) } }) one.hide()
     }
 
     /** The user wished for another cursor. False when nobody can tell what they want. */
@@ -309,7 +311,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     }
 
     /** The user took over. Whatever Joyride shows goes at once. */
-    fun hush() { for (one in words) one.banner.leave(); ink.leave(true) }
+    fun hush() { for (one in words) one.banner.leave(); for (one in inks) one.leave(true) }
 
     /** Words beside the last place may lie on the next one, and so may a pointer that waits. */
     fun unveil(at: PointF) {
@@ -324,17 +326,20 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
     fun stepping(moves: Boolean, at: PointF?) {
         val half = at?.let { halves.firstOrNull { half -> half.contains(it.x.toInt(), it.y.toInt()) } }?.let(::RectF)
         fun here(box: RectF) = half == null || RectF.intersects(box, half)
-        if (ink.boxes().any(::here)) ink.leave(moves)
+        for (one in inks) if (one.boxes().any(::here)) one.leave(moves)
         for (one in words) if (moves && one.seat?.frame()?.let(::here) != false) one.banner.leave()
     }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
         if (params.optBoolean("clear")) {
-            ink.clear()
+            inks.forEach(SkydiveInk::clear)
             for (one in words) one.banner.dismiss()
             return true
         }
+        val from = params.optJSONArray("xy")
+        val x = (from?.optDouble(0) ?: 0.0) / width * layer.width; val y = (from?.optDouble(1) ?: 0.0) / height * layer.height
+        val ink = inks[side(x.toFloat(), y.toFloat())]
         if (!ink.add(params, width, height)) return false
         val marks = ink.boxes()
         for (one in words) if (one.seat?.frame()?.let { seat -> marks.any { RectF.intersects(it, seat) } } == true) giveWay(one)
@@ -346,11 +351,12 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
      * @param stays something is about to be pressed there, so it does not give way to words.
      * @return the pointer that went there */
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: SkydivePointer? = null, stays: Boolean = press || held != null): SkydivePointer {
-        ink.letGo()
         field = null
         val at = PointF(x, y)
         val one = if (held == null) hand(x, y) else if (second == null) pointer else held
-        words[pointers.indexOf(one)].about = at
+        val side = pointers.indexOf(one)
+        inks[side].letGo()
+        words[side].about = at
         one.point(x, y, press, travelMs)
         for (near in words) if (near.read?.intersects(one.reach(at)) == true) giveWay(near)
         if (!stays) aside(one)
@@ -359,7 +365,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     /** Marks belong to the window they were drawn on. A message stays for its reading time. */
     fun targetChanged(available: Boolean, moved: Boolean = true) {
-        if (moved) { ink.clear(); for (one in words) one.about = null }
+        if (moved) { inks.forEach(SkydiveInk::clear); for (one in words) one.about = null }
         pointer.targetChanged(available, moved)
         other.targetChanged(available && second != null, moved)
     }
