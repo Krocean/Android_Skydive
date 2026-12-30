@@ -395,6 +395,21 @@ class SkydiveWindows : AccessibilityService() {
     /** Whether a finger here lands on a web page. Null when nobody says. */
     fun page(x: Int, y: Int) = under(x, y, false).lastOrNull()?.isPage
 
+    /** Whether an app keeps every finger that comes down beside one of its own, wherever that is. It says so in the look of a screen, often to
+     * let nobody press two buttons at once. Nobody tells which look the screen in front has, so one is enough. Up to Android 15. */
+    fun greedy(app: String): Boolean = greedy.getOrPut(app) {
+        runCatching {
+            val info = packageManager.getPackageInfo(app, android.content.pm.PackageManager.GET_ACTIVITIES)
+            val looks = info.activities.orEmpty().mapTo(HashSet()) { it.themeResource } + (info.applicationInfo?.theme ?: 0)
+            val resources = createPackageContext(app, 0).resources
+            (looks - 0).any { look ->
+                val shares = resources.newTheme().apply { applyStyle(look, true) }.obtainStyledAttributes(intArrayOf(android.R.attr.windowEnableSplitTouch))
+                !shares.getBoolean(0, true).also { shares.recycle() }
+            }
+        }.getOrDefault(false)
+    }
+    private val greedy = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
     /** Where the keyboard begins, if it is up. A scroll that starts on it types or does nothing. */
     fun keyboardTop(all: List<AccessibilityWindowInfo> = windows) = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let {
         android.graphics.Region().also(it::getRegionInScreen).bounds.takeIf { box -> box.height() > 80 * resources.displayMetrics.density }?.top

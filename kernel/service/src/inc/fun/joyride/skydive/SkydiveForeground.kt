@@ -204,7 +204,7 @@ class SkydiveForeground : android.app.Service() {
                 override fun mute(value: Boolean) = setMicrophoneMuted(value)
                 override fun stop() = end()
             })
-            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), { divided },
+            gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"), { divided }, { share },
                 { ax.pair && scene?.target?.let { it.keyboard == null && !it.torn } == true }) { interruptInput() }
                 .also { controls!!.met = it::met; controls!!.felt = it::felt; controls!!.heard = it::heard; controls!!.park.told = it::parked; controls!!.lingers = true }
             controls!!.finder.opens(scope, places)
@@ -479,7 +479,16 @@ class SkydiveForeground : android.app.Service() {
             CallRecord.add(if (divided.isEmpty()) "The screen is whole" else "Two halves ${divided.joinToString(" ") { it.toShortString() }}, bar ${if (ax.movesBar) "seen" else "guessed"}")
         }
         controls?.split(divided)
+        val apps = panes.map { it.app }.sorted()
+        if (apps == pair || Build.VERSION.SDK_INT > 35) return
+        pair = apps
+        share = true
+        scope.launch { if (withContext(hands) { apps.any(ax::greedy) } && apps == pair) { share = false; CallRecord.add("One of these apps keeps every finger") } }
     }
+
+    /** The apps in both halves, and whether each lets the other one have a finger of its own. */
+    private var pair = emptyList<String>()
+    private var share = true
 
     /** The halves of a split screen in the picture that shows them. */
     fun halves(id: Long): org.json.JSONArray? {

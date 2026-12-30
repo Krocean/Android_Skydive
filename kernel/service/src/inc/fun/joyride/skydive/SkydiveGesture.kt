@@ -86,10 +86,12 @@ internal object WheelPath {
  *
  * A side is the half that a touch is in. -1 is for one that has the whole screen to itself.
  * @param halves where they are, or nothing when the screen is whole.
+ * @param share whether both apps let the other one have a finger of its own.
  * @param clear whether only two apps are in sight, each in its half, and nobody types there. Any thread.
  * @param lost called when Android took the touches away. Someone else is using the screen. */
 internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect, private val overlay: SkydiveOverlays,
-    private val holdLimitMs: Long, private val halves: () -> List<Rect>, private val clear: () -> Boolean, private val lost: () -> Unit) {
+    private val holdLimitMs: Long, private val halves: () -> List<Rect>, private val share: () -> Boolean, private val clear: () -> Boolean,
+    private val lost: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val slop = ViewConfiguration.get(ax).scaledTouchSlop.toFloat()
     private val density = ax.resources.displayMetrics.density
@@ -130,7 +132,7 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     private var userAt = 0L
     /** @param still it may lie still for long enough to become Android's own drag and drop. When that ends in an event about
      * another finger, versions before 16 stop. */
-    private fun lane(side: Int, still: Boolean = false) = if (alone || still && Build.VERSION.SDK_INT < 36) -1 else side
+    private fun lane(side: Int, still: Boolean = false) = if (alone || !share() || still && Build.VERSION.SDK_INT < 36) -1 else side
 
     private fun taken(together: Boolean) {
         val at = SystemClock.uptimeMillis()
