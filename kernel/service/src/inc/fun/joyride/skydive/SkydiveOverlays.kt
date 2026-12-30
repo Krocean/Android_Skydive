@@ -244,8 +244,13 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         one.keyboard = floor
         one.length = value.length
         seat(one)
+        tell(value)
         return true
     }
+    /** For a screen reader. Android does not show it these windows, because no finger can touch them, nor tells it what changes in them.
+     * An announcement gets through. */
+    @Suppress("DEPRECATION")
+    private fun tell(words: String) = layer.announceForAccessibility(words)
 
     private fun InkMarks.Box.frame() = RectF(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     private fun RectF.box() = InkMarks.Box(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
@@ -377,10 +382,10 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         if (SkydiveWindows.instance !== ax || layer.parent == null ||
             ax.getSystemService(android.app.KeyguardManager::class.java)!!.isKeyguardLocked ||
             !ax.getSystemService(android.os.PowerManager::class.java)!!.isInteractive) return false
+        tell(message)
         close()
         val icon = android.graphics.drawable.BitmapDrawable(ax.resources, CursorStyle.of(ax).picture(ax, dp(18))).apply { setBounds(0, 0, dp(18), dp(18)) }
         val notice = TextView(ax).apply {
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             background = GradientDrawable().apply {
                 setColor(0xf5101012.toInt())
                 cornerRadius = dp(32).toFloat()
