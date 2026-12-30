@@ -56,9 +56,14 @@ class SkydiveWindows : AccessibilityService() {
         val main = super.getMainExecutor()
         Executor { news ->
             val at = android.os.SystemClock.uptimeMillis()
-            main.execute { heardAt = at; try { news.run() } finally { heardAt = null } }
+            main.execute { heardAt = at; clearCache(); try { news.run() } finally { heardAt = null } }
         }
     }
+    /** Android remembers every view that it was asked about, and up to fifty around it. When an app then reports a press, the focus or other
+     * words in one of them, Android asks the app for that view again and waits, on the thread that hears the news: the main thread, for as
+     * long as the app is busy with what the press has led to. So nothing is remembered any more when news comes. Android 13 lets nobody in
+     * between. There nothing stays remembered after a question. */
+    private fun <T> T.forgotten(): T { if (android.os.Build.VERSION.SDK_INT < 34) clearCache(); return this }
     // From Android 14 on, everything that a service is told goes this way.
     override fun getMainExecutor(): Executor = timed
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -362,7 +367,7 @@ class SkydiveWindows : AccessibilityService() {
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
         if (secret) lock(window.id, field) else if (field?.isEditable == true && !bare(window.id)) unlock(window.id, asked)
-        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret, field?.takeIf { it.isEditable })
+        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret, field?.takeIf { it.isEditable }).forgotten()
     }
 
     /** Whether a window that has just come up is not for the model. Nobody else is asked. */
@@ -443,7 +448,7 @@ class SkydiveWindows : AccessibilityService() {
                 from.getChild(i)?.takeIf { it.isVisibleToUser && box.also(it::getBoundsInScreen).contains(x, y) }
             }
         }
-        return path
+        return path.forgotten()
     }
 
     /** What a finger at this point would scroll. @param area the list or page itself
@@ -692,7 +697,7 @@ class SkydiveWindows : AccessibilityService() {
         val calm = android.os.SystemClock.uptimeMillis() - arrivedAt > SETTLES_MS
         runCatching { noted?.get() }
         // Said once, at the end. Someone may ask in the meantime whether the model may press.
-        return find(calm).also { barred = hidden; parked = waits; settled = if (alone && calm) before else -1 }
+        return find(calm).forgotten().also { barred = hidden; parked = waits; settled = if (alone && calm) before else -1 }
     }
     private var hidden = false
     private var waits = false
