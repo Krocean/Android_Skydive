@@ -189,8 +189,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
     }
 
-    /** The field that is written in. A pointer does not wait on it. */
-    private var field: Rect? = null
+    /** The field of each half that is written in. A pointer does not wait on it. */
+    private val fields = arrayOfNulls<Rect>(2)
     private fun Rect.box() = InkMarks.Box(left, top, right, bottom)
 
     /** Where a pointer waits on a split screen: in its own half, off everything there is to read. */
@@ -202,7 +202,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         val sy = (grid?.height ?: 0) / layer.height.toFloat()
         val room = InkMarks.Box(half.left + dp(8), maxOf(half.top, topInset) + dp(8), half.right - dp(8), minOf(half.bottom, layer.height - dp(24)) - dp(8))
         val near = dp(20).toFloat()
-        val off = (marks() + sign.boxes()).map { it.box() } + listOfNotNull(field?.box(),
+        val off = (marks() + sign.boxes()).map { it.box() } + listOfNotNull(fields[pointers.indexOf(one)]?.box(),
             one.clear?.let { RectF(it.x - near, it.y - near, it.x + near, it.y + near).box() }) + words.mapNotNull { it.read }
         return Placing.rest(one.room, room, one.aim?.takeIf { half.contains(it.x.toInt(), it.y.toInt()) }?.let { it.x to it.y }, off) {
             grid?.busy((it.left * sx).toInt(), (it.top * sy).toInt(), (it.right * sx).toInt() + 1, (it.bottom * sy).toInt() + 1) ?: 0f
@@ -302,10 +302,12 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         return true
     }
 
-    /** Text goes into a field. As on a desktop, the pointer is away until it moves again. */
-    fun typing(field: Rect?) {
-        this.field = field
-        for (one in pointers) if (field == null || one === hand(field.exactCenterX(), field.exactCenterY())) {
+    /** Text goes into a field. As on a desktop, the pointer is away until it moves again.
+     * @param half where that is, for a field that does not say so. -1 when nobody knows. */
+    fun typing(field: Rect?, half: Int = -1) {
+        val side = if (field != null) side(field.exactCenterX(), field.exactCenterY()) else half
+        if (side >= 0) fields[side] = field
+        for ((i, one) in pointers.withIndex()) if (side < 0 || i == side) {
             if (!one.waiting || field != null && one.spot?.intersects(field.box()) == true) one.hide()
         }
     }
@@ -351,11 +353,11 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
      * @param stays something is about to be pressed there, so it does not give way to words.
      * @return the pointer that went there */
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100, held: SkydivePointer? = null, stays: Boolean = press || held != null): SkydivePointer {
-        field = null
         val at = PointF(x, y)
         val one = if (held == null) hand(x, y) else if (second == null) pointer else held
         val side = pointers.indexOf(one)
         inks[side].letGo()
+        fields[side] = null
         words[side].about = at
         one.point(x, y, press, travelMs, along = held != null && !press)
         for (near in words) if (near.read?.intersects(one.reach(at)) == true) giveWay(near)

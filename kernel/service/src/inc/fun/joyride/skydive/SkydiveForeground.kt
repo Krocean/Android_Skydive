@@ -929,7 +929,7 @@ class SkydiveForeground : android.app.Service() {
         if (target != null && elsewhere(target, meant)) return Reply.STALE
         // Or the focus is on something the model may not type into.
         if (target == null) return if (scene != null && key in SCROLLING) null else Reply.FAILED
-        if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) })
+        if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) }, side)
         if (text != null && ax.quiet && target.editor != null) heard()
         // It took a while to find the field, and the other half has had its turn.
         if (!still()) return Reply.STALE
