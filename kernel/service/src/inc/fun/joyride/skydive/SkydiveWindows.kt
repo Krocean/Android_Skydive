@@ -374,8 +374,14 @@ class SkydiveWindows : AccessibilityService() {
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
         if (secret) lock(window.id, field) else if (field?.isEditable == true && !bare(window.id)) unlock(window.id, asked)
-        return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret, field?.takeIf { it.isEditable }).forgotten()
+        return Inside(app, !allowed(window.type, app, root) || secret, field?.takeIf { it.isEditable }).forgotten()
     }
+
+    /** Whoever asks the user for a permission or an installation in the name of Android. Every maker can have a package of its own for that, and
+     * Android finds it like this too (PackageManager.buildRequestPermissionsIntent). */
+    private val askers by lazy { listOf("android.content.pm.action.REQUEST_PERMISSIONS", "android.content.pm.action.CONFIRM_INSTALL").flatMapTo(HashSet()) { asks ->
+        packageManager.queryIntentActivities(android.content.Intent(asks), android.content.pm.PackageManager.ResolveInfoFlags.of(0)).map { it.activityInfo.packageName } } }
+    private fun allowed(type: Int, app: String, root: AccessibilityNodeInfo?) = app != packageName && app !in askers && navigationAllowed(type, app, root)
 
     /** Whether a window that has just come up is not for the model. Nobody else is asked. */
     fun foreign(id: Int) = windows.firstOrNull { it.id == id && (it.isApp || it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused) }?.let(::into)?.barred == true
@@ -764,7 +770,7 @@ class SkydiveWindows : AccessibilityService() {
             bound
         } else null
         val pkg = root?.packageName?.toString() ?: input?.app ?: return null
-        if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) { hidden = true; return null }
+        if (!allowed(focused.type, pkg, root)) { hidden = true; return null }
         // On the way out of the app its page is still in front, with whatever stands in that field.
         secret?.let { (app, until) -> if (app == pkg && android.os.SystemClock.uptimeMillis() < until) { hidden = true; return null } }
         val field = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)

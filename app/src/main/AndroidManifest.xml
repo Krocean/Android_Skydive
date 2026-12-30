@@ -11,6 +11,9 @@
         <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
         <intent><action android:name="android.intent.action.ALL_APPS"/></intent>
+        <!-- Who asks the user for a permission or an installation on this phone. The model must not answer that. -->
+        <intent><action android:name="android.content.pm.action.REQUEST_PERMISSIONS"/></intent>
+        <intent><action android:name="android.content.pm.action.CONFIRM_INSTALL"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
     <application android:label="@string/app_name" android:theme="@style/App"
