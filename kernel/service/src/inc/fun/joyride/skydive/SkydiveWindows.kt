@@ -248,17 +248,28 @@ class SkydiveWindows : AccessibilityService() {
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(half.centerX(), half.centerY()) }?.isApp == false }
     }
 
-    /** How large each window is, as far as anybody has looked. Of one that takes every touch, as a menu does, Android says that it has all of
-     * its half. */
-    private val sizes = java.util.concurrent.ConcurrentHashMap<Int, Int>()
-    private fun size(window: AccessibilityWindowInfo, root: AccessibilityNodeInfo) {
-        if (sizes.size > 16) sizes.keys.retainAll(windows.mapTo(HashSet()) { it.id })
-        sizes[window.id] = android.graphics.Rect().also(root::getBoundsInScreen).let { it.width() * it.height() }
+    private val AccessibilityWindowInfo.place get() = android.graphics.Rect().also(::getBoundsInScreen)
+    private val android.graphics.Rect.size get() = width() * height()
+    /** Whether this is a page, and not a menu or a question. @param least how large another page there was */
+    private fun AccessibilityWindowInfo.fills(half: android.graphics.Rect, least: Int = half.size) = place.size >= minOf(half.size, least) / 10 * 9
+    /** Whether a page with the focus in a password field is in sight although Android does not list it. A menu or a question takes every
+     * finger, so nothing counts as open behind it, and yet it leaves most of that free. The page has gone as soon as another one is in its
+     * place, until Android lists it again. Only the system answers. */
+    private fun veiled(all: List<AccessibilityWindowInfo>): Boolean {
+        if (locked.isEmpty()) return false
+        val screen = getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
+        val halves = boxes(all) ?: listOf(screen)
+        return locked.count { (id, lock) ->
+            val window = all.firstOrNull { it.id == id }
+            if (window != null) { lock.place = window.place; lock.gone = false }
+            else if (!lock.gone) lock.gone = halves.filter { android.graphics.Rect.intersects(it, lock.place ?: screen) }
+                .all { half -> foremost(all, half)?.fills(half, lock.place?.size ?: half.size) == true }
+            window == null && !lock.gone
+        } > 0
     }
     /** Whether something smaller than an app is up in this half: a menu, a list, a question. Some of these close when a finger comes down
-     * elsewhere. What nobody has looked at yet may be one. Only the system answers. */
-    fun menu(half: android.graphics.Rect) = windows.any { it.isApp && it.inside(half) &&
-        (it.home != it.id || (sizes[it.id] ?: 0) < half.width() * half.height() / 10 * 9) }
+     * elsewhere. Only the system answers. */
+    fun menu(half: android.graphics.Rect) = windows.any { it.isApp && it.inside(half) && (it.home != it.id || !it.fills(half)) }
 
     /** Whether a finger here lands in this window, or in one that belongs to it. Only the system answers. */
     fun shows(id: Int, x: Int, y: Int): Boolean {
@@ -301,7 +312,7 @@ class SkydiveWindows : AccessibilityService() {
     private fun both(all: List<AccessibilityWindowInfo>): Target? {
         // It cannot take the focus from there, and nobody knows whether it wants to.
         val new = all.filter { it.id != park && it.id !in familiar }
-        if (covered(all) || all.any { locked(it.id) } || new.any { it.isApp && into(it)?.barred == true }) { hidden = true; return null }
+        if (covered(all) || veiled(all) || all.any { locked(it.id) } || new.any { it.isApp && into(it)?.barred == true }) { hidden = true; return null }
         val halves = boxes(all) ?: return null
         val windows = halves.map { half -> foremost(all, half) ?: return null }
         if (new.any { it.home == it.id } || windows[0].id == windows[1].id) return null
@@ -332,7 +343,6 @@ class SkydiveWindows : AccessibilityService() {
     private fun into(window: AccessibilityWindowInfo): Inside? {
         val root = window.root ?: return null
         val app = root.packageName?.toString() ?: return null
-        size(window, root)
         val asked = android.os.SystemClock.uptimeMillis()
         val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val secret = field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))
@@ -346,10 +356,15 @@ class SkydiveWindows : AccessibilityService() {
     /** Windows that were in a password field when the focus went elsewhere, and that field where Android names it.
      * A browser says nothing of the focus in its page while the other half of a split screen has it. */
     private val locked = java.util.concurrent.ConcurrentHashMap<Int, Lock>()
-    private class Lock(val field: AccessibilityNodeInfo?) { val at = android.os.SystemClock.uptimeMillis() }
+    private class Lock(val field: AccessibilityNodeInfo?, /** Where the window was when Android last listed it. */ @Volatile var place: android.graphics.Rect?) {
+        val at = android.os.SystemClock.uptimeMillis()
+        /** Another page has been in its place since. */
+        @Volatile var gone = false
+    }
     private fun lock(window: Int, field: AccessibilityNodeInfo?) {
-        if (locked.size > 8) locked.keys.retainAll(windows.mapTo(HashSet()) { it.id })
-        locked[window] = Lock(field)
+        val all = windows
+        if (locked.size > 8) locked.entries.filter { (id, _) -> all.none { it.id == id } }.minByOrNull { it.value.at }?.let { locked.remove(it.key) }
+        locked[window] = Lock(field, all.firstOrNull { it.id == window }?.place ?: locked[window]?.place)
     }
     /** Unless the field has taken the focus since [asked], when the window was asked. */
     private fun unlock(window: Int, asked: Long) { locked[window]?.let { if (it.at < asked) locked.remove(window, it) } }
@@ -368,8 +383,10 @@ class SkydiveWindows : AccessibilityService() {
     private fun locked(window: Int): Boolean {
         val lock = locked[window] ?: return false
         val asked = android.os.SystemClock.uptimeMillis()
-        // The page has gone, and the field with it. An app that takes too long to answer has said nothing.
-        if (lock.field == null || lock.field.refresh() || android.os.SystemClock.uptimeMillis() - asked > 1_000) return true
+        // The page has gone, and the field with it. An app that takes too long to answer has said nothing. And nobody hears anything of a
+        // window that a menu has just come up over.
+        if (lock.field == null || lock.field.refresh() || android.os.SystemClock.uptimeMillis() - asked > 1_000 ||
+            windows.firstOrNull { it.id == window }?.root == null) return true
         locked.remove(window, lock)
         return false
     }
@@ -669,6 +686,8 @@ class SkydiveWindows : AccessibilityService() {
         }
         val now = android.os.SystemClock.uptimeMillis()
         if (focused.id != front) { front = focused.id; frontAt = now }
+        // Whatever comes of this look: a page that has gone from sight is only seen to do so while the next one is there.
+        val veiled = focused.isApp && veiled(all)
         latest = focused.id
         val beside = boxes(all)?.firstOrNull { !focused.inside(it) }?.let { far(all, focused, it) }?.let { window -> aside.submit<Inside?> { into(window) } }
         val bound = binding?.let {
@@ -689,7 +708,6 @@ class SkydiveWindows : AccessibilityService() {
             bound
         } else null
         val pkg = root?.packageName?.toString() ?: input?.app ?: return null
-        if (root != null) size(focused, root)
         if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) { hidden = true; return null }
         // On the way out of the app its page is still in front, with whatever stands in that field.
         secret?.let { (app, until) -> if (app == pkg && android.os.SystemClock.uptimeMillis() < until) { hidden = true; return null } }
@@ -705,10 +723,12 @@ class SkydiveWindows : AccessibilityService() {
         }
         // The focus has just come back to this window. Its page takes a moment to say where it is now.
         if (field?.isEditable != true && (shut(focused.id) || now - frontAt < LEAVING_MS && locked(focused.id))) { hidden = true; return null }
+        // No field is an answer only while Android still lets anybody ask. A menu may have come up over the page just now.
+        if (field == null && input == null && locked.containsKey(focused.id) && root?.refresh() != true) { hidden = true; return null }
         unlock(focused.id, now)
         // Whatever has the focus now: half of a split screen, a floating window or a box of the same app leaves
         // the page beside or behind it in sight, and what stands in its field.
-        if (all.any { it.id != focused.id && locked(it.id) }) { hidden = true; return null }
+        if (veiled || all.any { it.id != focused.id && locked(it.id) }) { hidden = true; return null }
         // The picture shows both halves. What the model may not see in one of them hides the whole screen.
         val panes = panes(all, focused, pkg, beside) ?: return null
         alone = panes.isNotEmpty() && all.count { it.isApp && it.home == it.id } == panes.size && !covered(all)
