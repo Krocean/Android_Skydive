@@ -1008,7 +1008,7 @@ class FingersTest {
 
     /** Words need the focus in any case. Beside them it is parked only for presses that keep it for long, as they do on a page. */
     @Test fun theFocusIsParkedBesideWordsOnlyForAPage() {
-        for (page in listOf(false, true)) for (known in listOf(false, true)) {
+        for (page in listOf(false, true)) for (known in listOf(false, true)) for (after in listOf(0L, 30L)) {
             val phone = Phone(parks = true)
             var asked = 0
             fun tap(): Finger {
@@ -1023,13 +1023,29 @@ class FingersTest {
             fun press(left: Int) { tap(); if (left > 1) phone.after(420) { press(left - 1) } }
             fun write(left: Int) { phone.write(0, 600, 1, page = false); if (left > 1) phone.after(510) { write(left - 1) } }
             write(8)
-            phone.run(30)
+            if (after > 0) phone.run(after)
             press(9)
             phone.run(8_000)
             assertTrue(phone.replies.values.all { it == Reply.DONE } && phone.words.size == 8)
-            assertEquals("$page $known: ${phone.parked.map(LongArray::toList)}", page, phone.parked.isNotEmpty())
+            assertEquals("$page $known $after: ${phone.parked.map(LongArray::toList)}", page, phone.parked.isNotEmpty())
             assertEquals(!known, asked > 0)
         }
+    }
+
+    /** The app takes a moment to say what a press is on, and that is asked only when it matters. */
+    @Test fun aPressBesideOneForWordsDoesNotParkTheFocusBeforeAnybodyKnowsWhatItIsOn() {
+        val phone = Phone(parks = true)
+        val field = phone.later(8) { ask -> Finger(0, 500, 600, listOf(Leg(500, 600, 45)), Fingers.HELD, whole = true, keys = true, ask = ask) { } }
+        var asked = 0
+        lateinit var press: Finger
+        press = phone.later(8) { ask -> Finger(1, 500, 1700, listOf(Leg(500, 1700, 45)), Fingers.PAGE_MS, whole = true, ask = ask,
+            wonder = { asked++; phone.after(20) { phone.fingers.know(press, Fingers.HELD, false) } }) { phone.replies[press] = it } }
+        phone.fingers.add(field)
+        phone.fingers.add(press)
+        phone.run(3_000)
+        assertEquals(1, asked)
+        assertEquals(Reply.DONE, phone.replies[press])
+        assertEquals(emptyList<Long>(), phone.takes)
     }
 
     @Test fun nobodyAsksWhatAFingerIsOnWhileTheFocusIsParked() {
@@ -1510,6 +1526,35 @@ class FingersTest {
         phone.run(1_500)
         assertTrue(pages.all { phone.replies[it] == Reply.DONE })
         assertTrue("they scroll together again", abs(phone.touch(pages[1]).at - phone.touch(pages[0]).at) < 40)
+    }
+
+    /** Where it takes long to get to the park it does so to a half as well. */
+    @Test fun aSlowPhoneGetsMoreTimeForTheFocus() {
+        for ((ms, least) in listOf(20L to 100L, 60L to 100L, 80L to 120L, 130L to 195L, 200L to 300L)) {
+            val phone = Phone(parks = true)
+            phone.parking = ms
+            repeat(4) { phone.swipe(0, 1000, page = true); phone.swipe(1, 2200, page = true) }
+            phone.run(12_000)
+            assertTrue("$ms: ${phone.replies}", phone.replies.values.all { it == Reply.DONE })
+            assertTrue("$ms: it was parked", phone.parked.isNotEmpty())
+            // Without the park one waits for the other.
+            phone.open = false
+            val first = phone.tap(0, 600); val second = phone.tap(1, 1700)
+            phone.run(1_500)
+            assertTrue("$ms: ${phone.touch(second).at - phone.touch(first).at}", phone.touch(second).at - phone.touch(first).at in least..least + 20)
+        }
+    }
+
+    /** It is not slow only because it does not give the park the focus at all. */
+    @Test fun aPhoneThatNeverParksWaitsNoLongerThanBefore() {
+        val phone = Phone(parks = true)
+        phone.parking = null
+        repeat(8) { phone.swipe(0, 1000, page = true); phone.swipe(1, 2200, page = true) }
+        phone.run(12_000)
+        assertTrue(phone.replies.values.all { it == Reply.DONE } && phone.takes.size > 1)
+        val first = phone.tap(0, 600); val second = phone.tap(1, 1700)
+        phone.run(1_500)
+        assertTrue("${phone.touch(second).at - phone.touch(first).at}", phone.touch(second).at - phone.touch(first).at in 100..120)
     }
 
     @Test fun whatIsLateIsLateOnlyOnce() {

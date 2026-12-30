@@ -37,6 +37,8 @@ internal class Finger(val lane: Int, val startX: Int, val startY: Int, legs: Lis
     val out: Pair<Int, Int>? = null, val ask: (() -> Unit)? = null, val still: () -> Boolean = { true }, internal var wonder: (() -> Unit)? = null,
     val landed: () -> Unit = {}, val over: (Reply) -> Unit = {}) {
     internal val legs = ArrayDeque(legs)
+    /** Nobody has said yet what it is on, and [binds] is what would be right on a page. */
+    internal var strange = wonder != null
     internal val silent = legs.isEmpty() && !open
     /** Where it is meant to lift. */
     internal val endX = legs.lastOrNull()?.x ?: startX
@@ -214,6 +216,9 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private val gone = ArrayList<Finger>()
     /** Whether the window of a half may have the focus. One that has lost it to the park cannot lose it again before it has it back. */
     private val has = booleanArrayOf(true, true)
+    /** How long it took to the park the last few times, and so how long a finger must wait for it on this phone. */
+    private val times = ArrayDeque<Long>()
+    private var focusMs = FOCUS_MS
     /** Whether the last finger in each half was on a web page, as far as anybody has said. */
     private val pages = booleanArrayOf(false, false)
     /** Those who may move it without a finger, and have not done so yet. */
@@ -278,7 +283,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     fun add(finger: Finger, page: Boolean? = null) { waiting += finger; saw(finger, page ?: return) }
 
     /** What a finger is on. @param binds as in [Finger] */
-    fun know(finger: Finger, binds: Long, page: Boolean) { finger.binds = binds; finger.wonder = null; saw(finger, page) }
+    fun know(finger: Finger, binds: Long, page: Boolean) { finger.binds = binds; finger.wonder = null; finger.strange = false; saw(finger, page) }
     private fun saw(finger: Finger, page: Boolean) { if (finger.half >= 0) pages[finger.half] = page }
 
     /** The focus goes to its half now without a finger, or not at all. */
@@ -288,6 +293,12 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     }
     /** Android takes the focus to this half, a little later than this. */
     private fun comes(half: Int, at: Long) { came[half] = at; has[half] = true; latest = half }
+    /** The focus has come to the park after so long. Nobody tells how long it takes to a half that is touched, but it is about the same. */
+    private fun took(ms: Long) {
+        times += ms
+        if (times.size > 5) times.removeFirst()
+        focusMs = (times.sorted()[times.size / 2] * 3 / 2).coerceIn(FOCUS_MS, SLOW_MS)
+    }
 
     /** Fingers are about to come in this half. The other one may go down in a way that lets them join it, and the focus stays in its park.
      * @param more one more of those who say so, or one less.
@@ -295,7 +306,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     fun expect(half: Int, more: Int, soon: Boolean = true) { (if (soon) coming else expected).let { it[half] = maxOf(0, it[half] + more) } }
     /** The focus has come to the park, or has left it. */
     fun parked(on: Boolean, now: Long) {
-        if (on && focus == Focus.GOES) { focus = Focus.PARKED; focusAt = now; blurred = now; vain = 0 }
+        if (on && focus == Focus.GOES) { took(now - focusAt); focus = Focus.PARKED; focusAt = now; blurred = now; vain = 0 }
         else if (!on && focus != Focus.GOES) home(now)
     }
     /** Let the focus go: something has come up that may need it. */
@@ -675,7 +686,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     }
 
     /** How long the second one has to wait when the first one has gone down. */
-    private fun delay(first: Finger, second: Finger) = maxOf(if (binds(second) > 0) FOCUS_MS else 0, opening(first),
+    private fun delay(first: Finger, second: Finger) = maxOf(if (binds(second) > 0) focusMs else 0, opening(first),
         if (binds(first) == HELD) minOf(first.left, NEVER) else binds(first))
 
     /** For how long a finger binds the focus. Nobody can take it from the park. */
@@ -713,7 +724,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             // Whoever comes for words has its turn before those who came after it, but not in the middle of others.
             at = if ((one.half < 0 || words[one.half] <= now) && turn.any { it.half == half && it.keys && waiting.indexOf(it) < waiting.indexOf(one) }) NEVER
                 else maxOf(at, words[half])
-            if (one.half >= 0 && (binds(one) > 0 || one.silent)) at = if (turning.any { it.half == half }) NEVER else maxOf(at, came[half] + FOCUS_MS)
+            if (one.half >= 0 && (binds(one) > 0 || one.silent)) at = if (turning.any { it.half == half }) NEVER else maxOf(at, came[half] + focusMs)
             // What moves it without a finger is not in Android's row of touches, and could overtake a lift that is late.
             for (other in down + gone) if (other.half == half) at = maxOf(at, if (one.silent && lifting(other)) NEVER else bound(other, now))
         }
@@ -739,10 +750,12 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         if (focus == Focus.HOME && next.any { waits(it, next, now) }) crowded = now
         fun go(to: Focus) {
             // It goes to the half that was touched last. When that was only just now, the other one may have it for a moment first.
-            if (to == Focus.LEAVES) for (half in 0..1) has[half] = focus == Focus.GOES || half == latest || now < came[latest] + FOCUS_MS
+            if (to == Focus.LEAVES) for (half in 0..1) has[half] = focus == Focus.GOES || half == latest || now < came[latest] + focusMs
             focus = to; focusAt = now; called = false; if (to == Focus.GOES) blurred = 0; park.take(to == Focus.GOES)
         }
-        val late = now >= focusAt + LOST_MS
+        // After a try that has failed the next one gets more time. The phone may only be slow.
+        fun limit() = focusAt + maxOf(focusMs * 3 / 2, if (focus == Focus.GOES) LOST_MS * minOf(1 + vain, 3) else 0)
+        val late = now >= limit()
         when (focus) {
             Focus.HOME -> if (pays(now)) go(Focus.GOES)
             Focus.GOES -> if (late || wanted(now) || next.none { it.binds > 0 }) { if (late) again = now + (VAIN_MS shl minOf(vain++, 9)); go(Focus.LEAVES) }
@@ -753,7 +766,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
             Focus.HOME -> Long.MAX_VALUE
             // Everything else that ends this is known at once.
             Focus.PARKED -> settled(now).let { if (it > now) it else minOf(used[0], used[1]) + ACTIVE_MS }
-            else -> focusAt + LOST_MS
+            else -> limit()
         }.let { if (it > now) it else Long.MAX_VALUE })
     }
 
@@ -768,7 +781,7 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     }
 
     /** Whether it keeps the focus for long. When nobody has said yet what it is on, that is most likely the same as for the last one in its half. */
-    private fun long(one: Finger) = (if (one.binds != HELD && (one.wonder == null || pages[one.half])) one.binds else if (one.whole) opening(one) else one.left) >= WORTH_MS
+    private fun long(one: Finger) = (if (one.binds != HELD && (!one.strange || pages[one.half])) one.binds else if (one.whole) opening(one) else one.left) >= WORTH_MS
 
     /** Whether to take it there now. Both halves go on working, as far as anybody can tell. A press for words would have to fetch it back. */
     private fun pays(now: Long): Boolean = now >= again && now < crowded + ACTIVE_MS && used.all { now < it + ACTIVE_MS / 2 } &&
@@ -790,8 +803,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** Android takes it to the half where the last finger came down. By then it has done so. Before that a half could get it first and lose it
      * to the other one, and a page forgets a press then as long as a second one could follow. Where nobody would lose it that way, whoever
      * needs it does not have to wait for that. */
-    private fun settled(now: Long) = if (!wanted(now)) came[latest] + SETTLES_MS
-        else maxOf(came[latest] + TAKES_MS, (0..1).maxOf { half -> if ((down + gone).any { it.half == half && needs(it, now) > now }) came[1 - half] + FOCUS_MS else 0 })
+    private fun settled(now: Long) = if (!wanted(now)) came[latest] + focusMs * 3 / 2
+        else maxOf(came[latest] + TAKES_MS, (0..1).maxOf { half -> if ((down + gone).any { it.half == half && needs(it, now) > now }) came[1 - half] + focusMs else 0 })
 
     /** Some are down. */
     private fun more(now: Long): Slice? {
@@ -1219,19 +1232,19 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         const val HELD = Long.MAX_VALUE
         /** For a press on a web page. Some wait this long for a second one before they click, and forget it when the focus goes. */
         const val PAGE_MS = 330L
-        /** From a finger that goes down until its window has the focus and the other one knows that it has lost it. */
+        /** From a finger that goes down until its window has the focus and the other one knows that it has lost it. At least, and on the
+         * slowest phone. */
         private const val FOCUS_MS = 100L
+        private const val SLOW_MS = 300L
         /** What it takes until the focus is in the park. The windows hear that they have lost it before they hear of any touch after that. */
         private const val TAKES_MS = 35L
         private const val HEARS_MS = 4L
-        /** It has not come by then, and will not. */
+        /** It has not come by then, and most likely will not. */
         private const val LOST_MS = 150L
         /** Until it is tried again, and twice as long each time after that. */
         private const val VAIN_MS = 2_000L
         /** Whoever needs it for less is over before it is there. */
         private const val WORTH_MS = 100L
-        /** Like [FOCUS_MS], with more to spare because nobody waits for it. */
-        private const val SETTLES_MS = 150L
         /** From a press until the words for what it presses come. */
         private const val KEYS_MS = 300L
         /** Until the next words come. */
