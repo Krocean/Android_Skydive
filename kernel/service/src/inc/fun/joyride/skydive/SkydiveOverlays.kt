@@ -100,7 +100,8 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         pointer.connecting()
         layer.viewTreeObserver.addOnPreDrawListener { covered(); true }
         wm.addView(layer, layout(MATCH_PARENT, MATCH_PARENT, FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON))
-        wm.addView(watcher, layout(1, 1, FLAG_NOT_TOUCH_MODAL or FLAG_WATCH_OUTSIDE_TOUCH))
+        // Up to Android 15 a window that does not say so gets every finger that comes down after one of its own.
+        wm.addView(watcher, layout(1, 1, FLAG_NOT_TOUCH_MODAL or FLAG_WATCH_OUTSIDE_TOUCH or FLAG_SPLIT_TOUCH))
         sign.attach()
     }
 

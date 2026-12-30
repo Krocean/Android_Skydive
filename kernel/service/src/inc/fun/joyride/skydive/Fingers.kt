@@ -1328,8 +1328,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         private const val LONG_MS = 120L
         const val MENDER = -2
         const val GUARD = -3
-        /** From a press until a menu that it opens is known to be there. */
-        private const val OPENS_MS = 300L
+        /** From a press until a menu that it opens is known to be there. A busy phone took more than 200 ms. */
+        private const val OPENS_MS = 500L
     }
 }
 

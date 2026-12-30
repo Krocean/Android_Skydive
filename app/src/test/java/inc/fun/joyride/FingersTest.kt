@@ -1669,14 +1669,14 @@ class FingersTest {
     }
 
     @Test fun aMenuThatHasOnlyJustComeStaysToo() {
-        for (later in 0L..600L step 7) {
+        for (later in 0L..800L step 7) {
             val phone = Phone()
             phone.tap(0, 600)
             phone.run(100 + later)
             val tap = phone.tap(1, 2200)
             phone.run(300)
             // Nobody knows yet whether that press has opened one. It was over after 45 ms.
-            assertEquals("$later", later >= 245, phone.touch(tap).first)
+            assertEquals("$later", later >= 445, phone.touch(tap).first)
             assertEquals("$later", 45, phone.touch(tap).ms)
         }
     }
