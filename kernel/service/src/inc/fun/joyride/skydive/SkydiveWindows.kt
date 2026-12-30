@@ -219,8 +219,9 @@ class SkydiveWindows : AccessibilityService() {
      * window over both. When the keyboard comes or goes both halves move, and the place may be in the other one by now.
      * Only the system answers, never a busy app, unless there is a new window. @param side -1 for the bar between them
      * @param typing whether the keyboard was there before
-     * @param message whether a message of the system may be there, for a finger that is meant for whatever is seen at this place */
-    fun reaches(target: Target, side: Int, x: Int, y: Int, typing: Boolean, message: Boolean = true): Boolean {
+     * @param message whether a message of the system may be there, for a finger that is meant for whatever is seen at this place
+     * @param led whether the model's own input may have brought up another app there */
+    fun reaches(target: Target, side: Int, x: Int, y: Int, typing: Boolean, message: Boolean = true, led: Boolean = false): Boolean {
         val all = windows
         val area = android.graphics.Region()
         val top = all.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || !message && it.isAbove()) &&
@@ -233,7 +234,7 @@ class SkydiveWindows : AccessibilityService() {
         if (known >= 0) return known == side
         // The app has opened another window since. Or somebody else has, and whoever looks may not have come to it yet.
         val half = boxes(all)?.getOrNull(side) ?: return false
-        return half.contains(x, y) && top.inside(half) && into(top)?.barred == false
+        return half.contains(x, y) && top.inside(half) && into(top)?.let { !it.barred && (led || it.app == target.panes.getOrNull(side)?.app) } == true
     }
 
     /** Something that lies over the apps and belongs to none of them: a message, a question, the shade, a bubble. The bars along the
@@ -293,15 +294,15 @@ class SkydiveWindows : AccessibilityService() {
     }
 
     /** The window at a place on a screen that is whole. Only the system answers, unless that is not the one in front.
-     * @param front what is to be scrolled. It can be the system's own.
+     * @param front what is to be scrolled. It can be the system's own. @param led see [reaches]
      * @return the page there, also when something that belongs to it lies above: the handle of a cursor comes and goes as it scrolls. Null
      * when the keyboard or a message of the system lies there, or something that is not for the model. A notification that has just come
      * never has the focus. */
-    fun top(front: Int, x: Int, y: Int): Int? {
+    fun top(front: Target, x: Int, y: Int, led: Boolean): Int? {
         val area = android.graphics.Region()
         val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || it.isAbove()) &&
-            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return front
-        return top.home.takeIf { it == front || top.isApp && into(top)?.barred == false }
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return front.id
+        return top.home.takeIf { it == front.id || top.isApp && into(top)?.let { inside -> !inside.barred && (led || inside.app == front.app) } == true }
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
@@ -674,6 +675,8 @@ class SkydiveWindows : AccessibilityService() {
         fun pane(x: Float, y: Float) = panes.getOrNull(side(x, y))
         /** Its number. -1 beside both. */
         fun side(x: Float, y: Float) = panes.indexOfFirst { it.box.contains(x.toInt(), y.toInt()) }
+        /** The apps in front, each in its place. */
+        val apps get() = if (panes.isEmpty()) listOf(app) else panes.map { it.app }
         /** Whether the same windows are in front. In a split screen the focus goes back and forth between two of them. */
         fun beside(other: Target) = if (panes.isEmpty() || other.panes.isEmpty()) id == other.id && app == other.app
             else panes.map { it.id to it.app } == other.panes.map { it.id to it.app }
