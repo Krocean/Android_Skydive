@@ -700,13 +700,31 @@ class SkydiveWindows : AccessibilityService() {
         // Said once, at the end. Someone may ask in the meantime whether the model may press.
         return find(calm).forgotten().also { barred = hidden; parked = waits; settled = if (alone && calm) before else -1 }
     }
+    /** What [target] says, as far as words for one half need it, while that still has the window that was last seen there. Only this one is asked.
+     * The other half may be on its way to another page, when nobody has the focus and nobody can say anything of it, or busy with that.
+     * @return null when everybody has to be asked: a password or a question may be there, or a window that nobody knows yet. */
+    fun half(last: Target, side: Int): Target? {
+        if (away() || secret?.let { android.os.SystemClock.uptimeMillis() < it.second } == true) return null
+        val all = windows
+        val pane = last.panes.getOrNull(side) ?: return null
+        val window = all.firstOrNull { it.id == pane.id } ?: return null
+        val focused = all.firstOrNull { it.isFocused }
+        if (focused != null && last.panes.none { it.id == focused.id } || boxes(all)?.getOrNull(side)?.let { foremost(all, it)?.id } != pane.id ||
+            covered(all) || veiled(all) || all.any { locked.containsKey(it.id) }) return null
+        val typed = inputMethod?.takeIf { it.currentInputStarted }?.currentInputEditorInfo
+        if (typed != null && SkydiveEditor.sensitive(typed.inputType)) return null
+        val inside = into(window)?.takeIf { !it.barred && it.app == pane.app } ?: return null
+        return Target(focused?.id ?: -1, focused?.let { one -> last.panes.first { it.id == one.id }.app } ?: "", last.keyboard, inside.editor.takeIf { focused?.id == pane.id }, null,
+            last.panes.map { if (it === pane) Pane(it.id, it.app, it.box).apply { editor = inside.editor } else it })
+    }
+    private fun away() = instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
+        !getSystemService(PowerManager::class.java)!!.isInteractive
     private var hidden = false
     private var waits = false
     private var alone = false
     /** @param calm whether everything that is there had the time to take the focus */
     private fun find(calm: Boolean): Target? {
-        if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
-            !getSystemService(PowerManager::class.java)!!.isInteractive) return null
+        if (away()) return null
         val all = windows
         val focused = all.firstOrNull { it.isFocused } ?: return null
         if (focused.displayId != 0) return null
