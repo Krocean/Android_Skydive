@@ -142,17 +142,22 @@ internal class SkydiveSign(private val ax: AccessibilityService, private var top
         title = "Autofriend state"
     })
 
-    /** Right of the camera. Android keeps the clock and its own sharing sign left of it, and no app draws there. */
+    /** The left one of two apps side by side. */
+    private var left: android.graphics.Rect? = null
+    /** Right of the camera. Android keeps the clock and its own sharing sign left of it, and no app draws there. Without one it is in the
+     * middle. Side by side the right app has its way back there, so it goes over the title of the left one. */
     private fun beside(): Int {
         val metrics = wm.maximumWindowMetrics
         val width = metrics.bounds.width()
         val hole = metrics.windowInsets.displayCutout?.boundingRectTop
-        return if (hole != null && hole.centerX() in width * 3 / 10..width * 7 / 10) hole.right + dp(4) else width / 2
+        return if (hole != null && hole.centerX() in width * 3 / 10..width * 7 / 10) hole.right + dp(4)
+            else left?.let { it.centerX() - sign.minimumWidth / 2 } ?: (width / 2)
     }
 
-    /** The screen turned. */
-    fun place(top: Int) {
+    /** The screen has turned, or has been split. @param halves see [SkydiveOverlays.split] */
+    fun place(top: Int, halves: List<android.graphics.Rect>) {
         topInset = top
+        left = halves.firstOrNull()?.takeIf { halves.size == 2 && halves[1].left >= it.right }
         fit()
         if (sign.isAttachedToWindow) wm.updateViewLayout(sign, (sign.layoutParams as WindowManager.LayoutParams).apply { x = beside(); height = maxOf(tall, dp(48)) })
     }

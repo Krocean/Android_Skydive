@@ -103,7 +103,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         for (one in pointers) addView(one, MATCH_PARENT, MATCH_PARENT)
         for (one in words) addView(one.banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
-            if (oldR > oldL && r - l != oldR - oldL) post { topInset = barred(); sign.place(topInset); for (one in words) one.banner.dismiss(); inks.forEach(SkydiveInk::clear) }
+            if (oldR > oldL && r - l != oldR - oldL) post { topInset = barred(); sign.place(topInset, halves); for (one in words) one.banner.dismiss(); inks.forEach(SkydiveInk::clear) }
         }
     }
     // Where Joyride itself covers the app, in screen pixels, and since when. Read by the capture thread.
@@ -186,6 +186,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         for (one in pointers) one.waits = if (second == null) null else ::calm
         if (second == null) { other.hide(); if (pointer.waiting) pointer.hide() }
         other.targetChanged(second != null, !same)
+        if (!same) sign.place(topInset, halves)
         if (same || second == null) return
         park.place()
         for ((one, half) in pointers.zip(halves)) if (one.waiting || one.tip.let { !half.contains(it.x.toInt(), it.y.toInt()) }) one.hide()
