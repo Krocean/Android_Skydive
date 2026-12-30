@@ -221,7 +221,9 @@ class SkydiveWindows : AccessibilityService() {
         val all = windows
         val area = android.graphics.Region()
         val top = all.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || !message && it.isAbove()) &&
-            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return side < 0
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) }
+            // A menu or a question gets every finger in its half, and most of them close then. Android does not list what lies behind.
+            ?: return side < 0 || boxes(all)?.getOrNull(side)?.let { it.contains(x, y) && foremost(all, it)?.id == target.panes.getOrNull(side)?.id } == true
         if (top.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) return typing
         if (!top.isApp) return false
         val known = target.panes.indexOfFirst { it.id == top.home }
