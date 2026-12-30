@@ -75,6 +75,7 @@ class SkydiveWindows : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowId != park) {
             val added = event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ADDED != 0
             val came = added && windows.none { it.id == event.windowId && it.home != it.id }
+            if (added) since[event.windowId] = heardAt ?: android.os.SystemClock.uptimeMillis()
             if (came) {
                 arrivals++
                 arrivedAt = android.os.SystemClock.uptimeMillis()
@@ -269,9 +270,14 @@ class SkydiveWindows : AccessibilityService() {
         return id in pages || place.run { intersect(open) && size >= open.size / 10 * 9 }
     }
     /** The last windows that have said that they are as large as Android lets them be. Dialogs and menus do not. */
-    private val pages = java.util.Collections.synchronizedMap(object : LinkedHashMap<Int, Boolean>() {
-        override fun removeEldestEntry(eldest: Map.Entry<Int, Boolean>) = size > 64
+    private val pages = lately<Boolean>()
+    /** When Android has told that each of the last windows is there. */
+    private val since = lately<Long>()
+    private fun <T> lately(): MutableMap<Int, T> = java.util.Collections.synchronizedMap(object : LinkedHashMap<Int, T>() {
+        override fun removeEldestEntry(eldest: Map.Entry<Int, T>) = size > 64
     })
+    /** Whether Android had told of this window by then. */
+    fun knew(id: Int, by: Long) = since[id].let { it != null && it < by }
     /** Whether a page with the focus in a password field is in sight although Android does not list it. A menu or a question takes every
      * finger, so nothing counts as open behind it, and yet it leaves most of that free. The page has gone as soon as another one is in its
      * place, until Android lists it again. Only the system answers. */

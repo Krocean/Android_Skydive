@@ -453,15 +453,16 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         })
     }
 
-    private companion object {
+    companion object {
+        /** How long a finger is down for a short press. */
         const val TAP_MS = 45L
         /** Some apps count by themselves, up to half a second. */
-        const val LONG_MS = 600L
-        const val OUT_DP = 24
-        const val NEWS_MS = 300L
+        private const val LONG_MS = 600L
+        private const val OUT_DP = 24
+        private const val NEWS_MS = 300L
         /** For the next command to come after the one before it. */
-        const val SOON_MS = 150L
+        private const val SOON_MS = 150L
         /** For Android to get back to normal after the last touch. It is hardly ever needed. */
-        const val HEAL_MS = 3_000L
+        private const val HEAL_MS = 3_000L
     }
 }

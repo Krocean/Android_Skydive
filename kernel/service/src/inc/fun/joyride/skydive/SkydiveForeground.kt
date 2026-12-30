@@ -962,8 +962,10 @@ class SkydiveForeground : android.app.Service() {
         if (seen.chain != chain) return Reply.STALE
         // Android may have told only now that the focus went to the other half after all.
         if (target != null && elsewhere(target, meant)) return Reply.STALE
-        // The press had already put it into a field. What has taken it since came up by itself, and the model has not seen it.
-        if (target != null && area.aim != null && area.field && target.id != area.on && target.id != (seen.target.panes.getOrNull(side)?.id ?: seen.target.id)) return Reply.STALE
+        // The press had already put it into a field. What has taken it since came up by itself, and the model has not seen it. So did what
+        // was there before the finger was up again.
+        if (target != null && area.aim != null && target.id != (seen.target.panes.getOrNull(side)?.id ?: seen.target.id) &&
+            (area.field && target.id != area.on || ax.knew(target.id, area.movedAt + SkydiveGesture.TAP_MS))) return Reply.STALE
         // Or the focus is on something the model may not type into.
         if (target == null) return if (sight.front != null && key in SCROLLING) null else Reply.FAILED
         if (text != null) controls?.typing(target.editor?.let { node -> Rect().also(node::getBoundsInScreen) }, side)
