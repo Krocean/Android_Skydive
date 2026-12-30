@@ -63,6 +63,11 @@ class SkydiveWindows : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED) note(event)
         val active = SkydiveForeground.active ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED && event.windowId != park) {
+            val came = event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_ADDED != 0
+            if (came) arrivals++
+            if (came || event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_FOCUSED != 0) active.arrived(event.windowId, came)
+        }
         when (event.eventType) {
             AccessibilityEvent.TYPE_VIEW_FOCUSED, AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> news++
         }
@@ -192,7 +197,7 @@ class SkydiveWindows : AccessibilityService() {
 
     /** Whether a finger here still lands in the half with this number. The other one may have brought up the keyboard, or a
      * window over both. When the keyboard comes or goes both halves move, and the place may be in the other one by now.
-     * Only the system answers, never a busy app. @param side -1 for the bar between them
+     * Only the system answers, never a busy app, unless there is a new window. @param side -1 for the bar between them
      * @param typing whether the keyboard was there before
      * @param message whether a message of the system may be there, for a finger that is meant for whatever is seen at this place */
     fun reaches(target: Target, side: Int, x: Int, y: Int, typing: Boolean, message: Boolean = true): Boolean {
@@ -204,9 +209,9 @@ class SkydiveWindows : AccessibilityService() {
         if (!top.isApp) return false
         val known = target.panes.indexOfFirst { it.id == top.id }
         if (known >= 0) return known == side
-        // The app has opened another window since.
+        // The app has opened another window since. Or somebody else has, and whoever looks may not have come to it yet.
         val half = boxes(all)?.getOrNull(side) ?: return false
-        return half.contains(x, y) && top.inside(half)
+        return half.contains(x, y) && top.inside(half) && into(top)?.barred == false
     }
 
     /** Something that lies over the apps and belongs to none of them: a message, a question, the shade, a bubble. The bars along the
@@ -230,6 +235,17 @@ class SkydiveWindows : AccessibilityService() {
         // Fingers go through Joyride's own windows.
         return windows.firstOrNull { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
             area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) }?.id == id
+    }
+
+    /** The window at a place on a screen that is whole. Only the system answers, unless that is not the one in front.
+     * @param front what is to be scrolled. It can be the system's own.
+     * @return null when the keyboard or a message of the system lies there, or something that is not for the model. A notification that
+     * has just come never has the focus. */
+    fun top(front: Int, x: Int, y: Int): Int? {
+        val area = android.graphics.Region()
+        val top = windows.firstOrNull { (it.isApp || it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || it.isAbove()) &&
+            area.also { box -> box.setEmpty(); it.getRegionInScreen(box) }.contains(x, y) } ?: return front
+        return top.id.takeIf { it == front || top.isApp && into(top)?.barred == false }
     }
 
     /** The two halves, first the upper or left one. Empty on a screen that is not split, and while something lies
@@ -274,6 +290,9 @@ class SkydiveWindows : AccessibilityService() {
         return Inside(app, app == packageName || !navigationAllowed(window.type, app, root) || secret)
     }
 
+    /** Whether a window that has just come up is not for the model. Nobody else is asked. */
+    fun foreign(id: Int) = windows.firstOrNull { it.id == id && (it.isApp || it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused) }?.let(::into)?.barred == true
+
     /** Windows that were in a password field when the focus went elsewhere, and that field where Android names it.
      * A browser says nothing of the focus in its page while the other half of a split screen has it. */
     private val locked = java.util.concurrent.ConcurrentHashMap<Int, Lock>()
@@ -307,6 +326,9 @@ class SkydiveWindows : AccessibilityService() {
         java.util.concurrent.LinkedBlockingQueue()) { Thread(it, "window beside") }.apply { allowCoreThreadTimeOut(true) }
 
     private val AccessibilityNodeInfo.isPage get() = className == "android.webkit.WebView"
+    /** Android's own old lists drop a scroll too when their window loses the focus, once they have been thrown. */
+    private val AccessibilityNodeInfo.forgets get() = isPage || className?.toString() in setOf("android.widget.ListView", "android.widget.GridView",
+        "android.widget.ExpandableListView", "android.widget.AbsListView")
     /** The deepest nodes under a point, outermost first. @param pages whether to look into a web page too. Else that comes last. */
     private fun under(x: Int, y: Int, pages: Boolean = true): List<AccessibilityNodeInfo> {
         val path = mutableListOf<AccessibilityNodeInfo>()
@@ -327,7 +349,7 @@ class SkydiveWindows : AccessibilityService() {
      * @param page whether a browser has it. True also when nobody says. */
     class Scroll(val area: android.graphics.Rect?, val page: Boolean)
     fun scrollable(x: Int, y: Int) = under(x, y).let { path -> Scroll(path.lastOrNull { it.isScrollable }
-        ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }, path.isEmpty() || path.any { it.isPage }) }
+        ?.let { android.graphics.Rect().also(it::getBoundsInScreen) }, path.isEmpty() || path.any { it.forgets }) }
 
     /** Whether a finger here lands on a web page. Null when nobody says. */
     fun page(x: Int, y: Int) = under(x, y, false).lastOrNull()?.isPage
@@ -465,13 +487,15 @@ class SkydiveWindows : AccessibilityService() {
     /** Whether the last look found a window the model may not use, rather than none. */
     @Volatile var barred = false
         private set
-    /** Whether the last look found the two apps of a split screen and nothing over them. */
-    @Volatile var pair = false
-        private set
+    /** Whether the last look found the two apps of a split screen and nothing over them, and nothing has come up since. */
+    val pair get() = settled == arrivals
+    @Volatile private var settled = -1
     /** Whether the last look found the focus in the window where it waits, and the number of that. See [SkydivePark] */
     @Volatile var parked = false
         private set
     @Volatile var park = -1
+    /** Counts the windows that have come up. A look that began before one says nothing of it. */
+    @Volatile private var arrivals = 0
 
     /** Whether the user can see the screen and it is not locked. */
     val awake get() = !getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked &&
@@ -541,8 +565,9 @@ class SkydiveWindows : AccessibilityService() {
         hidden = false
         waits = false
         alone = false
+        val before = arrivals
         // Said once, at the end. Someone may ask in the meantime whether the model may press.
-        return find().also { barred = hidden; parked = waits; pair = alone }
+        return find().also { barred = hidden; parked = waits; settled = if (alone) before else -1 }
     }
     private var hidden = false
     private var waits = false

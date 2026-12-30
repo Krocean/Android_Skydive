@@ -212,6 +212,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     /** How often in a row it did not come, or too late, and when it is worth another try. Then a scroll may have lost it. */
     private var vain = 0
     private var again = 0L
+    /** Something has come up that may need it. */
+    private var called = false
     /** When Android last said that something was done. */
     private var doneAt = 0L
     /** Scrolls that are on their way to each half, and when somebody was last at work or about to be. */
@@ -269,6 +271,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         if (on && focus == Focus.GOES) { focus = Focus.PARKED; focusAt = now; blurred = now; vain = 0 }
         else if (!on && focus != Focus.GOES) home(now)
     }
+    /** Let the focus go: something has come up that may need it. */
+    fun release() { called = focus == Focus.GOES || focus == Focus.PARKED }
     private fun home(now: Long) {
         focus = Focus.HOME
         // It may have been there all the same, until now.
@@ -650,12 +654,12 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
     private fun tend(now: Long) {
         if (park == null) return
         if (down.isNotEmpty() || turn.isNotEmpty()) busy = now
-        fun go(to: Focus) { focus = to; focusAt = now; if (to == Focus.GOES) blurred = 0; park.take(to == Focus.GOES) }
+        fun go(to: Focus) { focus = to; focusAt = now; called = false; if (to == Focus.GOES) blurred = 0; park.take(to == Focus.GOES) }
         val late = now >= focusAt + LOST_MS
         when (focus) {
             Focus.HOME -> if (pays(now)) go(Focus.GOES)
-            Focus.GOES -> if (late || turn.none { it.glides && it.binds > 0 }) { if (late) again = now + (VAIN_MS shl minOf(vain++, 9)); go(Focus.LEAVES) }
-            Focus.PARKED -> if (!needed(now)) go(Focus.LEAVES)
+            Focus.GOES -> if (late || called || turn.none { it.glides && it.binds > 0 }) { if (late) again = now + (VAIN_MS shl minOf(vain++, 9)); go(Focus.LEAVES) }
+            Focus.PARKED -> if (called || !needed(now)) go(Focus.LEAVES)
             Focus.LEAVES -> if (late) home(now)
         }
         wake = minOf(wake, when (focus) {

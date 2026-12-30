@@ -931,6 +931,35 @@ class FingersTest {
         assertTrue(last.zipWithNext().all { (a, b) -> b.at - a.up <= 5 })
     }
 
+    @Test fun theParkIsGivenUpWhenSomethingComesUp() {
+        // It may need the focus, and Android says nothing of that while the park has it.
+        val phone = Phone(parks = true)
+        val pages = List(40) { phone.swipe(it % 2, if (it % 2 == 0) 1000 else 2200, page = true) }
+        phone.run(1_500)
+        assertEquals(Long.MAX_VALUE, phone.parked.single()[1])
+        phone.open = false
+        phone.fingers.release()
+        val since = phone.now
+        phone.run(1_000)
+        assertTrue("${phone.parked.map { it.toList() }}", phone.parked.single()[1] <= since + 50)
+        phone.open = true
+        phone.run(20_000)
+        assertTrue(phone.parked.size > 1)
+        assertTrue(pages.all { phone.replies[it] == Reply.DONE })
+        assertTrue(phone.fingers.idle)
+    }
+
+    @Test fun twoPagesScrollTogetherWithTheStrokesOfTheApp() {
+        for (frame in listOf(17L, 9L, 7L)) {
+            val phone = Phone(parks = true)
+            for (half in 0..1) phone.fingers.expect(half, 1)
+            for ((half, y) in listOf(0 to 1000, 1 to 2200))
+                phone.add(half, 700, y, *WheelPath.legs(700, y, 0f, -800f, 24f, frame).toTypedArray(), binds = Fingers.HELD, out = phone.out(700, y))
+            phone.run(1_500)
+            assertEquals("a frame of $frame ms", 1, phone.parked.size)
+        }
+    }
+
     @Test fun nothingIsParkedWhereThatIsNotWanted() {
         val alone = Phone(parks = true)
         alone.swipe(0, 1000, page = true)

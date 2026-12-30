@@ -123,7 +123,7 @@ class SkydiveForeground : android.app.Service() {
     /** The model has copied something itself. Until then the clipboard is the user's own. */
     private var copied = false
     /** Counts the times a password field took the focus. A look that began before one is worth nothing. */
-    private var blinded = 0
+    @Volatile private var blinded = 0
     // The last answer, for whoever missed it. Kept in memory only.
     private var said = ""
 
@@ -365,9 +365,9 @@ class SkydiveForeground : android.app.Service() {
 
     /** For a touch: look again unless nothing has been reported since the last look and the window is still
      * in front. System UI changes what it asks within one window, so that is always read anew. */
-    private suspend fun check(seen: Scene, at: PointF?) {
+    private suspend fun check(seen: Scene, at: PointF?, follows: Boolean = false) {
         fun sure() = scene?.target?.let { known == ax.news && it.app != "com.android.systemui" && ax.steady(it) } == true
-        if (sure() || at != null && beside(seen, at) != null) return
+        if (sure() || at != null && beside(seen, at, follows) != null) return
         // The look that the last report has set off tells the same. Another one would only stand in line behind it.
         under?.takeIf { it.news == ax.news }?.let { it.over.await(); if (sure()) return }
         look()
@@ -375,17 +375,28 @@ class SkydiveForeground : android.app.Service() {
 
     /** What is in front, for a touch in one half of a split screen. While the other half goes to another page its app may be
      * too busy to say anything. That is nothing to wait for, as long as this half still has the window that was looked at.
+     * @param follows it goes to whatever the model's own input has led to
      * @return null when that is not certain, or the screen is whole. */
-    private suspend fun beside(seen: Scene, at: PointF): Scene? {
+    private suspend fun beside(seen: Scene, at: PointF, follows: Boolean = false): Scene? {
         val front = scene ?: recent ?: return null
         val side = front.target.side(at.x, at.y)
         val pane = front.target.panes.getOrNull(side) ?: return null
         // A password anywhere stops everything, and so does a window that is not for the model.
         fun sure() = seen.chain == chain && front.chain == chain && front.blinded == blinded && !ax.barred && !front.target.torn
-        return front.takeIf { seen.target.panes.getOrNull(side) == pane && sure() &&
+        return front.takeIf { (follows || seen.target.panes.getOrNull(side) == pane) && sure() &&
             withContext(hands) { ax.shows(pane.id, at.x.toInt(), at.y.toInt()) } && sure() }
     }
-    private suspend fun front(seen: Scene, at: PointF) = beside(seen, at) ?: back()
+    /** @param coming what has announced this step. The focus must not stay parked for one that waits for it. */
+    private suspend fun front(seen: Scene, at: PointF, coming: SkydiveGesture.Coming? = null) =
+        beside(seen, at, coming != null) ?: if (coming == null || scene != null) back() else coming.aside { back() }
+
+    /** A window has come up, or has taken the focus. It cannot take that from the park, and nobody would know whose it is. And
+     * whoever looks may be waiting for a busy app, so this one is asked by itself. */
+    fun arrived(id: Int, new: Boolean) {
+        if (new) gesture?.arrived()
+        if (lately?.let { it.id == id || it.panes.any { pane -> pane.id == id } } == true) return
+        scope.launch { if (withContext(hands) { runCatching { ax.foreign(id) }.getOrDefault(false) }) { blind(); observe() } }
+    }
 
     /** A password field has the focus. Stop the pictures now and ask questions later. */
     fun blind() {
@@ -631,7 +642,7 @@ class SkydiveForeground : android.app.Service() {
         // A finger that is already down, and what Joyride draws itself, do not depend on the focus.
         if (method != "skydive_label" && method != "skydive_cursor" && method != "skydive_ink" &&
             !(method == "drag" && p.optString("phase") != "down")) {
-            if (method == "type_text" || method == "press_key") look() else check(seen, at)
+            if (method == "type_text" || method == "press_key") look() else check(seen, at, method == "skydive_scroll")
             if (w == 0) return Reply.STALE
         }
         // The keyboard comes long after the touch that calls it. Neither waits for the other.
@@ -753,7 +764,7 @@ class SkydiveForeground : android.app.Service() {
             "skydive_scroll" -> {
                 // A wheel turn goes to whatever the model's own input has led to.
                 if (seen.chain != chain) return Reply.STALE
-                val front = (front(seen, at!!) ?: return away()).target
+                val front = (front(seen, at!!, glance.coming) ?: return away()).target
                 if (seen.chain != chain) return Reply.STALE
                 // One app may have the whole screen by now, or another one this half. Or the keyboard has moved both.
                 var side = seen.target.side(at.x, at.y)
@@ -966,8 +977,9 @@ class SkydiveForeground : android.app.Service() {
         val split = front.panes.getOrNull(side) != null
         // It has waited for the other half, and its own pointer lies on the place by now. What lies around it tells.
         fun same() = looked.spot == Spot.SAME && !shots.stirred(looked.grid, (at.x * scale).toInt(), (at.y * scale).toInt(), 2 * around(scale), (half(lately, at) ?: whole).part)
+        val blinded = blinded
         val still = {
-            seen.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) &&
+            seen.chain == chain && this.blinded == blinded && (scene != null || halves.isNotEmpty() && !ax.barred) &&
                 // The second one is no longer quick when it had to wait for the other half.
                 if (again && (!split || now() - since < AGAIN_MS)) twice(seen, shot, at, scale) == null
                 else like(shot, at, lit, scale).let { it == looked.spot || if (split) it == Spot.SAME || it == Spot.UNKNOWN && same() else it != Spot.CHANGED }
@@ -986,8 +998,13 @@ class SkydiveForeground : android.app.Service() {
      * @param front what was in front when it was decided */
     private fun lands(side: Int, front: SkydiveWindows.Target): suspend (Float, Float) -> Boolean {
         val chain = chain
-        return { x, y -> front.panes.isEmpty() || withContext(hands) { ax.reaches(front, side, x.toInt(), y.toInt(), false, message = false) } &&
-            this.chain == chain && (scene != null || halves.isNotEmpty() && !ax.barred) }
+        val blinded = blinded
+        // On a whole screen it goes to whatever is there, but not on to what comes up in the meantime.
+        var first: Int? = null
+        fun stays(top: Int?) = top != null && top == (first ?: top).also { first = it }
+        return { x, y -> withContext(hands) { if (front.panes.isEmpty()) stays(ax.top(front.id, x.toInt(), y.toInt()))
+            else ax.reaches(front, side, x.toInt(), y.toInt(), false, message = false) } &&
+            this.chain == chain && this.blinded == blinded && (scene != null || halves.isNotEmpty() && !ax.barred) }
     }
 
     /** What scrolls around a place, without what the keyboard covers. */

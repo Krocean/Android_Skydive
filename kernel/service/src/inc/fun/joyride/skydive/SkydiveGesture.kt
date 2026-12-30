@@ -153,6 +153,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
     fun heard() = act { heard() }
     /** The focus has come to its park, or has left it. */
     fun parked(on: Boolean) = act { now -> parked(on, now) }
+    /** A window has come up that may need it. */
+    fun arrived() = act { release() }
 
     /** Announces a scroll in a half as soon as anybody knows of it. It takes a moment to find out where its finger goes down,
      * and the other half can make room for it in the meantime.
@@ -166,6 +168,12 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
             if (over) return
             more = true
             if (!open) { open = true; act { expect(side, 1) } }
+        }
+        /** Nobody has to make room for it as long as it does not know itself where it goes down. */
+        suspend fun <T> aside(what: suspend () -> T): T {
+            if (!open) return what()
+            act { expect(side, -1) }
+            try { return what() } finally { act { expect(side, 1) } }
         }
         /** @return what to do when the last finger of this one waits for its turn. Nobody has to expect it any longer. */
         fun last(): Fingers.() -> Unit {
@@ -300,8 +308,11 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         return if (strokes.isEmpty()) Reply.FAILED else Reply.DONE
     }
 
+    /** How long the screen shows a picture. Some are slower than this as long as nothing moves, but not when somebody touches them. */
+    private fun frame() = minOf(34L, ceil(1000 / display.refreshRate).toLong())
+
     private suspend fun swipe(side: Int, x: Float, y: Float, dx: Float, dy: Float, page: Boolean, then: Fingers.() -> Unit, fits: suspend (Float, Float) -> Boolean) =
-        touch(lane(side), side, x, y, WheelPath.legs(x.toInt(), y.toInt(), dx, dy, slop, ceil(1000 / display.refreshRate).toLong()), 0L to Fingers.HELD, Ground(page), false,
+        touch(lane(side), side, x, y, WheelPath.legs(x.toInt(), y.toInt(), dx, dy, slop, frame()), 0L to Fingers.HELD, Ground(page), false,
             then = then) { fits(x, y) }
 
     /** Throw the content as far as it goes. @param page and @param fits as in [scroll] */
