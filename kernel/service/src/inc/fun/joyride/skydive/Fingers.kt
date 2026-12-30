@@ -1315,8 +1315,8 @@ internal class Fingers(private val slop: Int, private val pace: Float, private v
         private const val CALL_MS = 1L
         /** Until the user's finger has cut others short. */
         private const val MEETS_MS = 8L
-        /** Longer than that, for one that comes from somewhere else. */
-        private const val LIES_MS = 74L
+        /** Until one that comes from somewhere else lifts. A browser takes a finger for still after 80 ms, and lists do so after 40. */
+        private const val LIES_MS = 82L
         /** From the report until the pixel has heard of it for sure. */
         private const val HEARD_MS = 150L
         private const val OUT_MS = 32L

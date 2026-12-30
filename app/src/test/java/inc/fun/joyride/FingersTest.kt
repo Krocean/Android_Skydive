@@ -51,6 +51,9 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
     var eager = 0
     /** When something was sent to put things right. */
     val mends = ArrayList<Long>()
+    /** How long those that did so had been still when they lifted, and when each of them moved last. */
+    val rests = ArrayList<Long>()
+    private val moved = HashMap<Finger, Long>()
     /** Fingers that Android has let come down. The others hurt nobody. */
     var landed = 0
     /** Android is busy until then, and does all of it late. And from when on, if that is not at once. */
@@ -208,6 +211,7 @@ private class Phone(checks: Boolean = false, joinBy: Long = Long.MAX_VALUE, priv
         val touch = touches.lastOrNull { it.finger === finger && it.up < 0 }
         if (fits) touch?.run { points += event.stop.x to event.stop.y; times += now }
         if (fits && event.kind == MOVE) for (one in touches) if (one.up < 0) { one.heard.removeAll { it.first == event.at }; one.heard += event.at to one.points.last() }
+        if (finger.lane == Fingers.MENDER && fits) if (event.kind == MOVE) moved[finger] = event.at else moved.remove(finger)?.let { rests += event.at - it }
         if (event.kind == UP) {
             if (fits) {
                 counted -= own.getValue(finger)
@@ -2266,6 +2270,24 @@ class FingersTest {
             phone.run(4_000)
             assertTrue("$busy, $at", phone.fingers.through && phone.counted.isEmpty())
         }
+    }
+
+    @Test fun whatIsPutRightThrowsNoPage() {
+        val rests = (100L..900L step 7).flatMap { at ->
+            val phone = Phone(checks = true)
+            phone.tap(0, 600)
+            phone.run(400)
+            // Of two that are left only one can be cancelled. The other one goes aside, comes back and lifts.
+            phone.add(0, 700, 1000, Leg(700, 1000, 900), out = phone.out(700, 1000))
+            phone.after(80) { phone.press(1, 2200) }
+            phone.run(at)
+            phone.cancel()
+            phone.run(5_000)
+            assertTrue("$at", phone.counted.isEmpty())
+            phone.rests
+        }
+        // A list takes a finger for still after 40 ms, and a browser only after 80.
+        assertTrue("$rests", rests.size > 50 && rests.all { it >= 80 })
     }
 
     @Test fun aWrongGuessDoesNoHarm() {
