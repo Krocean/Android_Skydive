@@ -666,6 +666,8 @@ class SkydiveForeground : android.app.Service() {
                     Reply.FAILED
                 }
             glance.coming?.over(reply == Reply.DONE)
+            // The pointer stays where the last move has put it.
+            if (reply != Reply.DONE) glance.moving?.run()
             if (reply != Reply.DONE) CallRecord.add("$method ${reply.name.lowercase()}, spot ${glance.spot?.name?.lowercase()}, ${now() - inputEnd} ms after input")
             done(reply.wire)
         }
@@ -693,12 +695,18 @@ class SkydiveForeground : android.app.Service() {
     /** The last scroll of each half. */
     private val rolling = arrayOfNulls<SkydiveGesture.Coming>(2)
     /** What the place looked like when one step came to it, in which picture, and what has announced its finger. */
-    private class Glance { var spot: Spot? = null; var grid: Grid? = null; var coming: SkydiveGesture.Coming? = null }
+    private class Glance {
+        var spot: Spot? = null
+        var grid: Grid? = null
+        var coming: SkydiveGesture.Coming? = null
+        /** The move before it, if that has not been shown. */
+        var moving: Runnable? = null
+    }
 
     private suspend fun perform(method: String, p: JSONObject, glance: Glance): Reply {
         if (w == 0) return Reply.STALE
         val at = if (p.has("x")) onScreen(p.getDouble("x"), p.getDouble("y")) else null
-        if (at != null) main.removeCallbacks(pointing[hand(at)])
+        if (at != null) pointing[hand(at)].let { if (main.hasCallbacks(it)) { glance.moving = it; main.removeCallbacks(it) } }
         val seen = scenes[p.optLong("input_window", -1)] ?: return Reply.STALE
         // The other half can make room for a scroll. One that presses may have to wait until the app has answered the last press, and words need
         // the focus anyway.
