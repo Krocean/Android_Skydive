@@ -15,7 +15,7 @@ OpenAI Skydive를 안드로이드로 옮긴 [Joyride](https://github.com/fundoti
 
 | 판 | 파일 | 앱 이름 | 접근성 서비스 이름 |
 | --- | --- | --- | --- |
-| 0.2.3 시험판 | `autofriend-dev.apk` | **Autofriend Dev** | **Autofriend Controls (Dev)** |
+| 0.2.3 시험판 | `autofriend-dev.apk` | **Autofriend Dev** | **Autofriend 조작** (영어 화면에서는 Autofriend Controls (Dev)) |
 | 0.2.2 | `autofriend.apk` | **Autofriend** | **Autofriend 조작** |
 
 이 글은 0.2.3을 설명합니다. 0.2.2에서는 나뉜 화면의 두 커서가 동시에 움직이지 않고 차례로 움직입니다. 0.2.3 시험판은 개발용 서명으로 만들었고, USB 디버깅으로 연결한 컴퓨터가 앱 안의 자료를 볼 수 있습니다.
